@@ -3,6 +3,8 @@ pub mod manager;
 pub mod multilink;
 #[cfg(target_os = "android")]
 mod android_share;
+#[cfg(all(target_os = "android", ndk_hash_memory_shim))]
+mod ndk_shim;
 pub mod probe;
 
 use manager::{Cmd, Manager, Settings, Snapshot};
@@ -337,6 +339,14 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(e) = run(platform) {
         alog(&format!("run() fehlgeschlagen: {e}"));
     }
+}
+
+/// Diagnosemeldung: auf Android ins logcat, sonst auf stderr.
+pub(crate) fn log_msg(msg: &str) {
+    #[cfg(target_os = "android")]
+    alog(msg);
+    #[cfg(not(target_os = "android"))]
+    eprintln!("FerroDL: {msg}");
 }
 
 /// Schreibt ins Android-Log (logcat, Tag "FerroDL"); stderr geht auf Android verloren.

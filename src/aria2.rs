@@ -17,6 +17,10 @@ pub struct LaunchConfig {
     pub max_concurrent: u32,
 }
 
+/// Android kann mehrere Activities (und damit mehrere android_main) im selben Prozess
+/// gleichzeitig laufen lassen, z.B. nach einem App-Update. Nur einer darf aria2c starten.
+static START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Aria2 {
     agent: ureq::Agent,
     url: String,
@@ -28,6 +32,7 @@ pub struct Aria2 {
 impl Aria2 {
     /// Verbindet sich mit einer bereits laufenden Instanz (gleiches Secret) oder startet aria2c.
     pub fn start(cfg: LaunchConfig) -> Result<Self, String> {
+        let _guard = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .http_status_as_error(false)
@@ -43,11 +48,7 @@ impl Aria2 {
         };
         if a.call("aria2.getVersion", vec![]).is_ok() {
             // Gehoert die laufende Instanz zu diesem Prozess (Android: Activity neu erzeugt)?
-            let owner = a
-                .call("aria2.getGlobalOption", vec![])
-                .ok()
-                .and_then(|o| o["stop-with-process"].as_str().map(str::to_owned));
-            if owner.as_deref() == Some(std::process::id().to_string().as_str()) {
+            if a.owned_by_this_process() {
                 return Ok(a);
             }
             // Rest einer frueheren App-Instanz: sauber beenden (speichert die Session), dann neu starten
@@ -59,6 +60,30 @@ impl Aria2 {
         }
         a.spawn()?;
         Ok(a)
+    }
+
+    /// Laeuft die erreichbare aria2c-Instanz als Kind dieses Prozesses?
+    fn owned_by_this_process(&self) -> bool {
+        let me = std::process::id();
+        if cfg!(target_os = "android") {
+            // Kindprozesse mit dem Namen der aria2c-Binary suchen
+            let name = self.cfg.binary.file_name().map(|n| n.to_string_lossy().into_owned());
+            let Some(name) = name else { return false };
+            let comm: String = name.chars().take(15).collect();
+            let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+            dir.flatten().any(|e| {
+                let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { return false };
+                // Format: pid (comm) state ppid ...
+                let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else { return false };
+                let ppid = stat[close + 1..].split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok());
+                stat[open + 1..close] == comm && ppid == Some(me)
+            })
+        } else {
+            self.call("aria2.getGlobalOption", vec![])
+                .ok()
+                .and_then(|o| o["stop-with-process"].as_str().map(str::to_owned))
+                .is_some_and(|p| p == me.to_string())
+        }
     }
 
     fn spawn(&mut self) -> Result<(), String> {
@@ -78,7 +103,6 @@ impl Aria2 {
             .arg(format!("--save-session={}", session.display()))
             .arg("--save-session-interval=10")
             .arg(format!("--max-concurrent-downloads={}", c.max_concurrent))
-            .arg(format!("--stop-with-process={}", std::process::id()))
             // Standard: 1 Verbindung; pro Download wird das nach der Range-Pruefung ueberschrieben
             .arg("--split=1")
             .arg("--max-connection-per-server=1")
@@ -104,8 +128,20 @@ impl Aria2 {
             .env_remove("no_proxy")
             .env_remove("NO_PROXY")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::null());
+        // stderr in eine Datei, nicht in eine Pipe: eine Pipe, die niemand mehr liest,
+        // beendet aria2c bei der naechsten Fehlermeldung per SIGPIPE.
+        let stderr_path = c.data_dir.join("aria2-stderr.log");
+        match std::fs::File::create(&stderr_path) {
+            Ok(f) => cmd.stderr(Stdio::from(f)),
+            Err(_) => cmd.stderr(Stdio::null()),
+        };
+        // Auf Android haelt aria2c den Elternprozess faelschlich fuer beendet (die Pruefung
+        // scheitert in der App-Sandbox) und faehrt nach ~1 s herunter. Dort beendet Android
+        // ohnehin alle Prozesse der App gemeinsam.
+        if !cfg!(target_os = "android") {
+            cmd.arg(format!("--stop-with-process={}", std::process::id()));
+        }
         if let Some(ca) = &c.ca_bundle {
             cmd.arg(format!("--ca-certificate={}", ca.display()));
         }
@@ -119,11 +155,7 @@ impl Aria2 {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             if let Ok(Some(status)) = child.try_wait() {
-                let mut err = String::new();
-                if let Some(mut s) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = s.read_to_string(&mut err);
-                }
+                let err = std::fs::read_to_string(&stderr_path).unwrap_or_default();
                 return Err(format!("aria2c beendet ({status}): {}", err.trim()));
             }
             if self.call("aria2.getVersion", vec![]).is_ok() {
@@ -135,8 +167,6 @@ impl Aria2 {
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        // stderr nicht mehr lesen; Pipe schliessen, damit aria2c nie blockiert
-        drop(child.stderr.take());
         self.child = Some(child);
         Ok(())
     }
@@ -144,11 +174,27 @@ impl Aria2 {
     /// Wenn unser Kindprozess abgestuerzt ist: neu starten.
     pub fn ensure_running(&mut self) -> Result<bool, String> {
         let died = match self.child.as_mut() {
-            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+            Some(c) => match c.try_wait() {
+                Ok(Some(status)) => {
+                    let err = std::fs::read_to_string(self.cfg.data_dir.join("aria2-stderr.log"))
+                        .unwrap_or_default();
+                    crate::log_msg(&format!("aria2c beendet ({status}): {}", err.trim()));
+                    self.child = None;
+                    // Laeuft trotzdem eine aria2c-Instanz dieses Prozesses (von einer parallelen
+                    // Activity gestartet)? Dann uebernehmen statt neu starten.
+                    self.call("aria2.getVersion", vec![]).is_err()
+                }
+                _ => false,
+            },
             None => self.call("aria2.getVersion", vec![]).is_err(),
         };
         if died {
+            let _guard = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             self.child = None;
+            // Inzwischen von einer parallelen Instanz neu gestartet?
+            if self.call("aria2.getVersion", vec![]).is_ok() {
+                return Ok(false);
+            }
             self.spawn()?;
             return Ok(true);
         }
