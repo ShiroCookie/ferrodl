@@ -9,7 +9,12 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Zaehlt Manager-Instanzen: ein im Hintergrund weiterlaufender Manager raeumt das Feld,
+/// sobald eine neue Activity einen eigenen startet.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -34,7 +39,8 @@ pub enum Cmd {
     Multilink(bool),
     /// Thread beenden und aria2 herunterfahren (Desktop)
     Quit,
-    /// Thread beenden, aria2 weiterlaufen lassen (Android: Activity wird neu erzeugt)
+    /// UI geschlossen, aria2 weiterlaufen lassen. Android: der Manager arbeitet im
+    /// Hintergrund weiter, bis alle Downloads fertig sind (Vordergrund-Dienst).
     Detach,
 }
 
@@ -86,7 +92,8 @@ pub struct Manager {
     /// Fehler, die bereits behandelt wurden
     handled_errors: HashSet<String>,
     /// Entfernen angefordert -> sobald gestoppt: Ergebnis loeschen (bool = Datei loeschen)
-    purge: HashMap<String, bool>,
+    /// (Datei loeschen?, Status beim Entfernen: enthaelt die Dateipfade)
+    purge: HashMap<String, (bool, Value)>,
     pending_msg: Option<String>,
     ml: Arc<Multilink>,
     /// fuer Multilink kurz pausierte Downloads -> sofort wieder fortsetzen
@@ -97,6 +104,14 @@ pub struct Manager {
     shown: [f64; 4],
     /// je Download: letzte Bytezaehler und geglaettete Raten je Netz
     dl_rates: HashMap<String, ([u64; 4], [f64; 4])>,
+    /// UI weg, nur noch Hintergrundbetrieb
+    background: bool,
+    generation: u64,
+    /// zuletzt gemeldeter Stand an den Hintergrund-Dienst (laufend, Text, Zeitpunkt)
+    service_state: Option<(usize, String, Instant)>,
+    /// laufende + wartende (nicht pausierte) Downloads beim letzten Abruf
+    running: usize,
+    service_text: String,
 }
 
 impl Manager {
@@ -125,6 +140,11 @@ impl Manager {
             last_rx: ([0; 4], Instant::now()),
             shown: [0.0; 4],
             dl_rates: HashMap::new(),
+            background: false,
+            generation: GENERATION.fetch_add(1, Ordering::SeqCst) + 1,
+            service_state: None,
+            running: 0,
+            service_text: String::new(),
         }
     }
 
@@ -134,13 +154,34 @@ impl Manager {
         let mut last = Instant::now() - tick;
         loop {
             let wait = tick.saturating_sub(last.elapsed());
+            if self.background {
+                // Neue Activity mit eigenem Manager? Dann uebernimmt der.
+                if GENERATION.load(Ordering::SeqCst) != self.generation {
+                    return;
+                }
+                std::thread::sleep(wait);
+                self.publish();
+                last = Instant::now();
+                if self.running == 0 {
+                    // alles fertig: Dienst beenden, Thread beenden
+                    self.report_service(true);
+                    let _ = self.aria.call("aria2.saveSession", vec![]);
+                    return;
+                }
+                continue;
+            }
             match self.rx.recv_timeout(wait) {
                 Ok(Cmd::Quit) => {
+                    self.report_service(true);
                     self.aria.shutdown();
                     return;
                 }
                 Ok(Cmd::Detach) | Err(RecvTimeoutError::Disconnected) => {
                     let _ = self.aria.call("aria2.saveSession", vec![]);
+                    if cfg!(target_os = "android") && self.running > 0 {
+                        self.background = true;
+                        continue;
+                    }
                     return;
                 }
                 Ok(cmd) => {
@@ -216,7 +257,7 @@ impl Manager {
                 match st["status"].as_str().unwrap_or("") {
                     "active" | "waiting" | "paused" => {
                         self.aria.call("aria2.forceRemove", vec![json!(gid)])?;
-                        self.purge.insert(gid, delete);
+                        self.purge.insert(gid, (delete, st));
                     }
                     _ => {
                         self.aria.call("aria2.removeDownloadResult", vec![json!(gid)])?;
@@ -359,6 +400,26 @@ impl Manager {
         }
     }
 
+    /// Android: Vordergrund-Dienst an die Zahl laufender Downloads anpassen.
+    /// Textaenderungen hoechstens alle 2 s, damit die Benachrichtigung nicht flackert.
+    fn report_service(&mut self, stop: bool) {
+        let running = if stop { 0 } else { self.running };
+        let text = self.service_text.clone();
+        let due = match &self.service_state {
+            // erster Abgleich immer: evtl. laeuft der Dienst noch von einem frueheren Manager
+            None => true,
+            Some((n, t, at)) => {
+                *n != running || (*t != text && at.elapsed() >= Duration::from_secs(2))
+            }
+        };
+        if !due {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        crate::android_share::update_service(running, &text);
+        self.service_state = Some((running, text, Instant::now()));
+    }
+
     fn publish(&mut self) {
         match self.aria.ensure_running() {
             Ok(true) => self.pending_msg = Some("aria2c war abgestürzt und wurde neu gestartet.".into()),
@@ -386,7 +447,7 @@ impl Manager {
         let mut changed = false;
         for st in &stopped {
             let gid = st["gid"].as_str().unwrap_or_default().to_string();
-            if let Some(delete) = self.purge.remove(&gid) {
+            if let Some((delete, _)) = self.purge.remove(&gid) {
                 let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(gid)]);
                 if delete {
                     delete_files(st);
@@ -396,6 +457,24 @@ impl Manager {
             } else if st["status"] == "error" && !self.handled_errors.contains(&gid) {
                 self.check_fallback(st);
                 changed = true;
+            }
+        }
+        // Entfernte pausierte/wartende Downloads hinterlassen in aria2 kein Ergebnis, sie
+        // verschwinden einfach: dann mit den beim Entfernen gemerkten Pfaden aufraeumen.
+        if !self.purge.is_empty() {
+            let known: HashSet<&str> = active.as_array().into_iter().flatten()
+                .chain(waiting.as_array().into_iter().flatten())
+                .chain(stopped.iter())
+                .filter_map(|v| v["gid"].as_str())
+                .collect();
+            let gone: Vec<String> = self.purge.keys().filter(|g| !known.contains(g.as_str())).cloned().collect();
+            for gid in gone {
+                if let Some((delete, st)) = self.purge.remove(&gid) {
+                    if delete {
+                        delete_files(&st);
+                    }
+                    self.info.remove(&gid);
+                }
             }
         }
         if changed {
@@ -454,6 +533,16 @@ impl Manager {
             }
             Err(_) => String::new(),
         };
+        self.running = active.as_array().map_or(0, Vec::len)
+            + waiting
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| v["status"] == "waiting")
+                .count()
+            + self.probing.len();
+        self.service_text = global.clone();
+        self.report_service(false);
         let multilink = self.multilink_status();
         (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink });
     }
@@ -608,7 +697,9 @@ fn new_gid() -> String {
 fn delete_files(st: &Value) {
     for f in st["files"].as_array().into_iter().flatten() {
         if let Some(p) = f["path"].as_str().filter(|p| !p.is_empty()) {
-            let _ = std::fs::remove_file(p);
+            if let Err(e) = std::fs::remove_file(p) {
+                crate::log_msg(&format!("Loeschen fehlgeschlagen: {p}: {e}"));
+            }
             let _ = std::fs::remove_file(format!("{p}.aria2"));
         }
     }

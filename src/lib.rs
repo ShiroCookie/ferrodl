@@ -90,8 +90,13 @@ fn to_item(r: manager::Row) -> DownloadItem {
     }
 }
 
+/// Zaehlt UI-Instanzen. Android startet fuer jede neue Activity ein eigenes android_main
+/// im selben Prozess; eine alte Instanz kann weiterlaufen, obwohl ihre Activity weg ist.
+static UI_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     install_tls_provider();
+    let my_gen = UI_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let ui = AppWindow::new()?;
     std::fs::create_dir_all(&p.data_dir).ok();
     let cfg_path = p.data_dir.join("settings.json");
@@ -233,6 +238,12 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     {
         let weak = ui.as_weak();
         share_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(600), move || {
+            // Geteilte Links gehoeren der neuesten Instanz (eine aeltere kann kurz parallel
+            // laufen, bis Android ihre Activity zerstoert). Nicht quit_event_loop() aufrufen:
+            // das beendet auch die neue Instanz.
+            if UI_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                return;
+            }
             #[cfg(target_os = "android")]
             if let (Some(text), Some(ui)) = (android_share::take_shared_text(), weak.upgrade()) {
                 ui.set_add_text(extract_links(&text).into());
@@ -319,6 +330,7 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(e) = slint::android::init(app) {
         panic!("Slint Android-Backend: {e}");
     }
+    android_share::init();
 
     // Bevorzugt der oeffentliche Download-Ordner (Android 11+ erlaubt dort Dateien ohne
     // Berechtigung), sonst der App-eigene Ordner auf dem externen Speicher.
@@ -339,6 +351,7 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(e) = run(platform) {
         alog(&format!("run() fehlgeschlagen: {e}"));
     }
+    alog("android_main beendet");
 }
 
 /// Diagnosemeldung: auf Android ins logcat, sonst auf stderr.

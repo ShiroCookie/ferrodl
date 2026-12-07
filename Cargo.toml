@@ -61,6 +61,16 @@ name = "android.permission.ACCESS_NETWORK_STATE"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.CHANGE_NETWORK_STATE"
 
+# Downloads im Hintergrund: Vordergrund-Dienst mit Benachrichtigung
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.POST_NOTIFICATIONS"
+
 [package.metadata.android.application]
 label = "FerroDL"
 icon = "@mipmap/ic_launcher"
@@ -86,3 +96,8 @@ categories = ["android.intent.category.LAUNCHER"]
 actions = ["android.intent.action.SEND"]
 categories = ["android.intent.category.DEFAULT"]
 data = [{ mime_type = "text/plain" }]
+
+[[package.metadata.android.application.service]]
+name = "dev.ferrodl.app.DownloadService"
+exported = false
+foreground_service_type = "dataSync"

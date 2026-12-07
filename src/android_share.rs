@@ -1,23 +1,70 @@
-//! Teilen per JNI ueber die Java-Activity `dev.ferrodl.app.MainActivity` (java/).
-use jni::objects::{JObject, JString, JValue};
+//! JNI-Bruecke zur Java-Huelle `dev.ferrodl.app.MainActivity` (java/): geteilte Links
+//! abholen, Teilen-Menue oeffnen, Hintergrund-Dienst steuern.
+//!
+//! `ndk_context` liefert bei android-activity 0.6 das *Application*-Objekt, nicht die
+//! Activity. Die Klasse wird deshalb ueber den ClassLoader der App geladen (FindClass sieht
+//! App-Klassen aus nativen Threads nicht) und einmal gecacht; alle Einstiegspunkte sind
+//! statisch und funktionieren auch, wenn gerade keine Activity existiert.
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::{JNIEnv, JavaVM};
+use std::sync::OnceLock;
 
-fn with_activity<T>(f: impl FnOnce(&mut jni::JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+const MAIN_CLASS: &str = "dev.ferrodl.app.MainActivity";
+
+static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
+
+fn load_class(env: &mut JNIEnv, app: &JObject) -> jni::errors::Result<GlobalRef> {
+    let loader = env
+        .call_method(app, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+        .l()?;
+    let name = env.new_string(MAIN_CLASS)?;
+    let class = env
+        .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
+        .l()?;
+    env.new_global_ref(class)
+}
+
+fn bridge() -> Option<&'static (JavaVM, GlobalRef)> {
+    if let Some(b) = BRIDGE.get() {
+        return Some(b);
+    }
     let ctx = ndk_context::android_context();
-    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+    let class = {
+        let mut env = vm.attach_current_thread().ok()?;
+        let app = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let r = load_class(&mut env, &app);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        r.ok()?
+    };
+    let _ = BRIDGE.set((vm, class));
+    BRIDGE.get()
+}
+
+/// Statische Methode von MainActivity aufrufen; Java-Ausnahmen werden geschluckt.
+fn call_static<T>(f: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T>) -> Option<T> {
+    let (vm, class) = bridge()?;
     let mut env = vm.attach_current_thread().ok()?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    let r = f(&mut env, &activity);
+    let class: &JClass = class.as_obj().into();
+    let r = f(&mut env, class);
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
     }
     r.ok()
 }
 
+/// Einmal aufrufen, solange die App laeuft (aus android_main): Bruecke vorab aufbauen.
+pub fn init() {
+    if bridge().is_none() {
+        crate::log_msg("JNI: MainActivity-Klasse nicht gefunden");
+    }
+}
+
 /// Text, den eine andere App per "Teilen" an FerroDL geschickt hat (einmalig).
 pub fn take_shared_text() -> Option<String> {
-    with_activity(|env, activity| {
-        // Klasse ueber das Objekt holen: FindClass sieht App-Klassen von nativen Threads nicht
-        let class = env.get_object_class(activity)?;
+    call_static(|env, class| {
         let v = env.call_static_method(class, "takeSharedText", "()Ljava/lang/String;", &[])?.l()?;
         if v.is_null() {
             return Ok(None);
@@ -29,10 +76,26 @@ pub fn take_shared_text() -> Option<String> {
 
 /// Oeffnet das Android-Teilen-Menue mit dem Text.
 pub fn share_text(text: &str) -> bool {
-    with_activity(|env, activity| {
+    call_static(|env, class| {
         let s = env.new_string(text)?;
-        env.call_method(activity, "shareText", "(Ljava/lang/String;)V", &[JValue::Object(&s)])?;
-        Ok(())
+        env.call_static_method(class, "shareText", "(Ljava/lang/String;)Z", &[JValue::Object(&s)])?.z()
     })
-    .is_some()
+    .unwrap_or(false)
+}
+
+/// Hintergrund-Dienst: `active` > 0 haelt die App mit Benachrichtigung am Leben, 0 beendet ihn.
+pub fn update_service(active: usize, status: &str) {
+    let ok = call_static(|env, class| {
+        let s = env.new_string(status)?;
+        env.call_static_method(
+            class,
+            "updateService",
+            "(ILjava/lang/String;)V",
+            &[JValue::Int(active as i32), JValue::Object(&s)],
+        )?;
+        Ok(())
+    });
+    if ok.is_none() {
+        crate::log_msg("JNI: updateService fehlgeschlagen");
+    }
 }
