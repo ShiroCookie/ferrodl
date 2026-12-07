@@ -42,7 +42,20 @@ impl Aria2 {
             cfg,
         };
         if a.call("aria2.getVersion", vec![]).is_ok() {
-            return Ok(a); // laeuft schon (z.B. nach Neustart der Activity)
+            // Gehoert die laufende Instanz zu diesem Prozess (Android: Activity neu erzeugt)?
+            let owner = a
+                .call("aria2.getGlobalOption", vec![])
+                .ok()
+                .and_then(|o| o["stop-with-process"].as_str().map(str::to_owned));
+            if owner.as_deref() == Some(std::process::id().to_string().as_str()) {
+                return Ok(a);
+            }
+            // Rest einer frueheren App-Instanz: sauber beenden (speichert die Session), dann neu starten
+            let _ = a.call("aria2.shutdown", vec![]);
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while a.call("aria2.getVersion", vec![]).is_ok() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(150));
+            }
         }
         a.spawn()?;
         Ok(a)

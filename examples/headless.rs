@@ -16,6 +16,7 @@ fn main() {
     })
     .expect("aria2 start");
     let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok() };
+    ferrodl::multilink::global().set_avoid_slow(std::env::var("NOAVOID").is_err());
     let (tx, rx) = std::sync::mpsc::channel();
     let tx2 = tx.clone();
     let t = std::thread::spawn(move || {
@@ -24,7 +25,7 @@ fn main() {
             for r in s.rows {
                 println!("  [{:<8}] {:<10} {:>5.0}% {:<22} {:<12} | {} {}", r.state, r.name, r.progress * 100.0, r.sizes, r.speed, r.info, r.error);
             }
-            println!("-- {} | Multilink: {}", s.global, s.multilink);
+            println!("-- {} | Multilink: {} | rx={:?}", s.global, s.multilink, ferrodl::multilink::global().rx_counters());
         }))
         .run()
     });

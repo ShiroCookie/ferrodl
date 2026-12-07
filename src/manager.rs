@@ -42,6 +42,7 @@ pub enum Cmd {
 pub struct Row {
     pub id: String,
     pub name: String,
+    pub url: String,
     pub state: String,
     pub state_text: String,
     pub progress: f32,
@@ -88,6 +89,8 @@ pub struct Manager {
     repause: HashSet<String>,
     ticks: u64,
     last_rx: ([u64; 4], Instant),
+    /// geglaettete Anzeige-Raten je Netz
+    shown: [f64; 4],
 }
 
 impl Manager {
@@ -114,6 +117,7 @@ impl Manager {
             repause: HashSet::new(),
             ticks: 0,
             last_rx: ([0; 4], Instant::now()),
+            shown: [0.0; 4],
         }
     }
 
@@ -242,16 +246,21 @@ impl Manager {
             Cmd::Multilink(on) => {
                 self.settings.multilink = on;
                 self.ml.set_enabled(on);
-                // Laufende Multi-Verbindungs-Downloads kurz pausieren und fortsetzen,
-                // damit ihre Verbindungen sofort neu (und neu verteilt) aufgebaut werden.
-                let active = self.aria.call("aria2.tellActive", vec![json!(["gid"])])?;
-                for g in active.as_array().into_iter().flatten().filter_map(|v| v["gid"].as_str()) {
-                    if self.connections_of(g) > 1 && self.aria.call("aria2.pause", vec![json!(g)]).is_ok() {
-                        self.repause.insert(g.to_string());
-                    }
-                }
+                self.reconnect_multi()?;
             }
             Cmd::Quit | Cmd::Detach => {}
+        }
+        Ok(())
+    }
+
+    /// Laufende Multi-Verbindungs-Downloads kurz pausieren und fortsetzen, damit ihre
+    /// Verbindungen sofort neu (und neu verteilt) aufgebaut werden. Fortschritt bleibt erhalten.
+    fn reconnect_multi(&mut self) -> Result<(), String> {
+        let active = self.aria.call("aria2.tellActive", vec![json!(["gid"])])?;
+        for g in active.as_array().into_iter().flatten().filter_map(|v| v["gid"].as_str()) {
+            if self.connections_of(g) > 1 && self.aria.call("aria2.pause", vec![json!(g)]).is_ok() {
+                self.repause.insert(g.to_string());
+            }
         }
         Ok(())
     }
@@ -393,6 +402,10 @@ impl Manager {
         if self.ml.enabled() && self.ticks.is_multiple_of(5) {
             self.ml.refresh();
         }
+        // Langsames Netz erkannt oder Sperre abgelaufen -> neu verteilen
+        if self.ml.evaluate() {
+            let _ = self.reconnect_multi();
+        }
 
         let mut rows: Vec<Row> = self
             .probing
@@ -404,6 +417,7 @@ impl Manager {
                 state_text: "Prüfe Server…".into(),
                 progress: -1.0,
                 info: url.clone(),
+                url: url.clone(),
                 ..Default::default()
             })
             .collect();
@@ -433,7 +447,11 @@ impl Manager {
     fn multilink_status(&mut self) -> String {
         let now = self.ml.rx_counters();
         let secs = self.last_rx.1.elapsed().as_secs_f64().max(0.1);
-        let rates: Vec<u64> = (0..4).map(|i| ((now[i] - self.last_rx.0[i]) as f64 / secs) as u64).collect();
+        for i in 0..4 {
+            let r = (now[i] - self.last_rx.0[i]) as f64 / secs;
+            self.shown[i] = 0.6 * self.shown[i] + 0.4 * r;
+        }
+        let rates: Vec<u64> = self.shown.iter().map(|r| *r as u64).collect();
         self.last_rx = (now, Instant::now());
         if !self.ml.proxy_ok {
             return format!("Nicht verfügbar (Port {} belegt)", multilink::PROXY_PORT);
@@ -456,7 +474,11 @@ impl Manager {
             .iter()
             .map(|k| format!("{} {}/s", k.label(), human(rates[*k as usize])))
             .collect();
-        format!("An · {}", parts.join(" · "))
+        let mut s = format!("An · {}", parts.join(" · "));
+        if let Some((k, secs)) = self.ml.blocked() {
+            s.push_str(&format!(" – {} zu langsam, gemieden (neuer Test in {secs} s)", k.label()));
+        }
+        s
     }
 
     fn make_row(&self, v: &Value) -> Row {
@@ -511,7 +533,8 @@ impl Manager {
         } else {
             String::new()
         };
-        Row { id: gid, name, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error }
+        let url = v["files"][0]["uris"][0]["uri"].as_str().unwrap_or_default().to_string();
+        Row { id: gid, name, url, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error }
     }
 }
 

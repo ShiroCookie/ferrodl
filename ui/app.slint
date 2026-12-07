@@ -1,8 +1,9 @@
-import { Button, LineEdit, SpinBox, ListView, Palette, Switch } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
 
 export struct DownloadItem {
     id: string,
     name: string,
+    url: string,
     // active | waiting | paused | error | complete | removed | probing
     state: string,
     state-text: string,
@@ -15,24 +16,141 @@ export struct DownloadItem {
     error: string,
 }
 
-component SmallButton inherits Rectangle {
+/// Grundfarbe der App (live aenderbar)
+export global Theme {
+    in-out property <color> accent: #2e7d32;
+    out property <color> on-accent: #ffffff;
+    out property <color> tonal: accent.with-alpha(0.14);
+    out property <color> danger: #d64545;
+    out property <color> success: #2e9e5b;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Flaechen leicht in der Grundfarbe getoent
+    out property <color> bg: dark ? #121212.mix(accent, 0.94) : #fbfbfb.mix(accent, 0.96);
+    out property <color> surface: dark ? #1e1e1e.mix(accent, 0.9) : #ffffff.mix(accent, 0.94);
+    out property <color> surface2: dark ? #262626.mix(accent, 0.88) : #f1f1f1.mix(accent, 0.9);
+    out property <color> border: dark ? #ffffff26 : #0000001f;
+}
+
+// ------------------------------------------------------------ Widgets
+
+component PillButton inherits Rectangle {
     in property <string> text;
-    in property <color> fg: Palette.accent-background;
+    // filled | tonal | outline | danger
+    in property <string> kind: "outline";
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
     callback clicked();
-    height: 34px;
-    min-width: label.preferred-width + 20px;
-    border-radius: 17px;
-    border-width: 1px;
-    border-color: fg.with-alpha(0.5);
-    background: ta.pressed ? fg.with-alpha(0.18) : transparent;
+    property <color> fg: kind == "filled" ? Theme.on-accent : kind == "danger" ? Theme.danger : Theme.accent;
+    height: compact ? 34px : 42px;
+    min-width: label.preferred-width + (compact ? 20px : 32px);
+    border-radius: self.height / 2;
+    opacity: enabled ? 1.0 : 0.45;
+    background: kind == "filled" ? (ta.pressed ? Theme.accent.darker(0.2) : Theme.accent)
+        : kind == "tonal" ? (ta.pressed ? Theme.accent.with-alpha(0.28) : Theme.tonal)
+        : (ta.pressed ? fg.with-alpha(0.15) : transparent);
+    border-width: kind == "outline" || kind == "danger" ? 1px : 0px;
+    border-color: fg.with-alpha(0.55);
     label := Text {
         text: root.text;
         color: root.fg;
-        font-size: 13px;
+        font-size: compact ? 13px : 14px;
         font-weight: 600;
     }
     ta := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 52px;
+    height: 30px;
+    border-radius: 15px;
+    background: checked ? Theme.accent : Theme.border;
+    animate background { duration: 150ms; }
+    Rectangle {
+        width: 24px;
+        height: 24px;
+        y: 3px;
+        x: root.checked ? root.width - self.width - 3px : 3px;
+        animate x { duration: 150ms; easing: ease-out; }
+        border-radius: 12px;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #0004;
+    }
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+component Stepper inherits HorizontalLayout {
+    in-out property <int> value;
+    in property <int> minimum: 1;
+    in property <int> maximum: 16;
+    spacing: 12px;
+    alignment: start;
+    PillButton {
+        text: "−";
+        kind: "tonal";
+        enabled: root.value > root.minimum;
+        clicked => { root.value = max(root.minimum, root.value - 1); }
+    }
+    Text {
+        text: root.value;
+        min-width: 36px;
+        font-size: 18px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+    PillButton {
+        text: "+";
+        kind: "tonal";
+        enabled: root.value < root.maximum;
+        clicked => { root.value = min(root.maximum, root.value + 1); }
+    }
+}
+
+component TextField inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder;
+    callback accepted(string);
+    public function paste-replace() {
+        ti.select-all();
+        ti.paste();
+    }
+    height: 48px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 10px;
+    border-width: ti.has-focus ? 2px : 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    background: Theme.surface;
+    clip: true;
+    if root.text == "" : Text {
+        x: 14px;
+        text: root.placeholder;
+        color: Palette.foreground.with-alpha(0.4);
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    ti := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        color: Palette.foreground;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        font-size: 15px;
+        accepted => { root.accepted(self.text); }
     }
 }
 
@@ -41,7 +159,7 @@ component Bar inherits Rectangle {
     in property <color> fill;
     height: 6px;
     border-radius: 3px;
-    background: Palette.alternate-background;
+    background: Theme.surface2;
     clip: true;
     if root.value >= 0 : Rectangle {
         x: 0;
@@ -58,16 +176,17 @@ component DownloadCard inherits Rectangle {
     callback resume();
     callback retry();
     callback remove();
+    callback share();
 
-    property <color> state-color: item.state == "complete" ? #2e9e5b
-        : item.state == "error" ? #d64545
+    property <color> state-color: item.state == "complete" ? Theme.success
+        : item.state == "error" ? Theme.danger
         : item.state == "paused" ? #9a9a9a
-        : Palette.accent-background;
+        : Theme.accent;
 
-    background: Palette.control-background;
-    border-radius: 12px;
+    background: Theme.surface;
+    border-radius: 14px;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Theme.border;
 
     VerticalLayout {
         padding: 12px;
@@ -118,27 +237,38 @@ component DownloadCard inherits Rectangle {
         if item.error != "" : Text {
             text: item.error;
             font-size: 12px;
-            color: #d64545;
+            color: Theme.danger;
             wrap: word-wrap;
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            if item.state == "active" || item.state == "waiting" : SmallButton {
+            if item.url != "" : PillButton {
+                compact: true;
+                text: "Teilen";
+                clicked => { root.share(); }
+            }
+            if item.state == "active" || item.state == "waiting" : PillButton {
+                compact: true;
                 text: "Pause";
                 clicked => { root.pause(); }
             }
-            if item.state == "paused" : SmallButton {
+            if item.state == "paused" : PillButton {
+                compact: true;
                 text: "Fortsetzen";
+                kind: "tonal";
                 clicked => { root.resume(); }
             }
-            if item.state == "error" || item.state == "removed" : SmallButton {
+            if item.state == "error" || item.state == "removed" : PillButton {
+                compact: true;
                 text: "Wiederholen";
+                kind: "tonal";
                 clicked => { root.retry(); }
             }
-            if item.state != "probing" : SmallButton {
+            if item.state != "probing" : PillButton {
+                compact: true;
                 text: "Entfernen";
-                fg: #d64545;
+                kind: "danger";
                 clicked => { root.remove(); }
             }
         }
@@ -148,7 +278,7 @@ component DownloadCard inherits Rectangle {
 component Header inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
-    background: Palette.accent-background;
+    background: Theme.accent;
     height: layout.preferred-height;
     @children
     layout := HorizontalLayout {
@@ -162,12 +292,12 @@ component Header inherits Rectangle {
                 text: root.title;
                 font-size: 20px;
                 font-weight: 700;
-                color: Palette.accent-foreground;
+                color: Theme.on-accent;
             }
             if root.subtitle != "" : Text {
                 text: root.subtitle;
                 font-size: 12px;
-                color: Palette.accent-foreground.with-alpha(0.85);
+                color: Theme.on-accent.with-alpha(0.85);
             }
         }
     }
@@ -179,10 +309,10 @@ component HeaderButton inherits Rectangle {
     width: label.preferred-width + 24px;
     height: 36px;
     border-radius: 18px;
-    background: ta.pressed ? Palette.accent-foreground.with-alpha(0.25) : Palette.accent-foreground.with-alpha(0.12);
+    background: ta.pressed ? Theme.on-accent.with-alpha(0.3) : Theme.on-accent.with-alpha(0.16);
     label := Text {
         text: root.text;
-        color: Palette.accent-foreground;
+        color: Theme.on-accent;
         font-size: 14px;
         font-weight: 600;
     }
@@ -191,36 +321,100 @@ component HeaderButton inherits Rectangle {
     }
 }
 
+component HeaderActions inherits HorizontalLayout {
+    padding: 12px;
+    spacing: 8px;
+    alignment: end;
+    @children
+}
+
+component Swatch inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> selected;
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: swatch;
+    border-width: selected ? 3px : 0px;
+    border-color: Palette.foreground;
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Farbtonleiste: Tippen/Ziehen waehlt den Farbton
+component HueSlider inherits Rectangle {
+    in-out property <float> hue;
+    callback changed(float);
+    height: 34px;
+    border-radius: 17px;
+    background: @linear-gradient(90deg, Colors.hsv(0, 0.7, 0.62) 0%, Colors.hsv(60, 0.7, 0.62) 16.6%,
+        Colors.hsv(120, 0.7, 0.62) 33.3%, Colors.hsv(180, 0.7, 0.62) 50%, Colors.hsv(240, 0.7, 0.62) 66.6%,
+        Colors.hsv(300, 0.7, 0.62) 83.3%, Colors.hsv(360, 0.7, 0.62) 100%);
+    Rectangle {
+        x: (root.width - self.width) * root.hue / 360;
+        y: 2px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        border-width: 3px;
+        border-color: white;
+        background: Colors.hsv(root.hue, 0.7, 0.62);
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #0006;
+    }
+    ta := TouchArea {
+        function update() {
+            root.hue = max(0, min(360, self.mouse-x / root.width * 360));
+            root.changed(root.hue);
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { self.update(); }
+        }
+        moved => { if self.pressed { self.update(); } }
+    }
+}
+
+// ------------------------------------------------------------ Fenster
+
 export component AppWindow inherits Window {
     title: "FerroDL";
     preferred-width: 420px;
     preferred-height: 780px;
-    background: Palette.background;
+    background: Theme.bg;
 
     in property <[DownloadItem]> downloads;
     in property <string> global-stat;
     in-out property <string> message;
     in-out property <bool> multilink-enabled;
     in property <string> multilink-status;
-    callback toggle-multilink(bool);
 
     in-out property <int> set-max-connections: 8;
     in-out property <int> set-max-concurrent: 3;
     in-out property <string> set-download-dir;
+    in-out property <bool> set-avoid-slow: true;
+
+    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen
+    in-out property <int> page: 0;
+    in-out property <string> add-text;
 
     callback add-url(string);
     callback pause(string);
     callback resume(string);
     callback retry(string);
     callback remove(string, bool);
+    callback share(string);
     callback pause-all();
     callback resume-all();
     callback clear-finished();
+    callback toggle-multilink(bool);
+    callback toggle-avoid-slow(bool);
+    callback accent-changed(color);
     callback save-settings(int, int, string);
 
-    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen
-    property <int> page: 0;
     property <string> remove-id: "";
+    property <[color]> presets: [#2e7d32, #00897b, #00838f, #1565c0, #3949ab, #6a1b9a, #ad1457, #c62828, #e65100, #455a64];
 
     VerticalLayout {
         padding-top: root.safe-area-insets.top;
@@ -233,10 +427,7 @@ export component AppWindow inherits Window {
             Header {
                 title: "FerroDL";
                 subtitle: root.global-stat;
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    alignment: end;
+                HeaderActions {
                     VerticalLayout {
                         alignment: center;
                         HeaderButton {
@@ -254,7 +445,7 @@ export component AppWindow inherits Window {
                 }
             }
             if root.message != "" : Rectangle {
-                background: #d64545.with-alpha(0.15);
+                background: Theme.tonal;
                 height: msg-layout.preferred-height;
                 msg-layout := HorizontalLayout {
                     padding: 10px;
@@ -263,17 +454,19 @@ export component AppWindow inherits Window {
                         text: root.message;
                         wrap: word-wrap;
                         horizontal-stretch: 1;
+                        vertical-alignment: center;
                         color: Palette.foreground;
                         font-size: 13px;
                     }
-                    SmallButton {
+                    PillButton {
+                        compact: true;
                         text: "OK";
                         clicked => { root.message = ""; }
                     }
                 }
             }
             Rectangle {
-                background: Palette.alternate-background;
+                background: Theme.surface2;
                 height: ml-layout.preferred-height;
                 ml-layout := HorizontalLayout {
                     padding: 8px;
@@ -296,9 +489,12 @@ export component AppWindow inherits Window {
                             color: Palette.foreground.with-alpha(0.65);
                         }
                     }
-                    Switch {
-                        checked <=> root.multilink-enabled;
-                        toggled => { root.toggle-multilink(self.checked); }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked <=> root.multilink-enabled;
+                            toggled(on) => { root.toggle-multilink(on); }
+                        }
                     }
                 }
             }
@@ -307,15 +503,18 @@ export component AppWindow inherits Window {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 8px;
-                SmallButton {
+                PillButton {
+                    compact: true;
                     text: "Alle pausieren";
                     clicked => { root.pause-all(); }
                 }
-                SmallButton {
+                PillButton {
+                    compact: true;
                     text: "Alle fortsetzen";
                     clicked => { root.resume-all(); }
                 }
-                SmallButton {
+                PillButton {
+                    compact: true;
                     text: "Fertige leeren";
                     clicked => { root.clear-finished(); }
                 }
@@ -324,7 +523,7 @@ export component AppWindow inherits Window {
             if root.downloads.length == 0 : Rectangle {
                 vertical-stretch: 1;
                 Text {
-                    text: "Keine Downloads.\nTippe auf „+ Neu“, um einen Link hinzuzufügen.";
+                    text: "Keine Downloads.\nTippe auf „+ Neu“ oder teile einen Link aus einer anderen App mit FerroDL.";
                     horizontal-alignment: center;
                     color: Palette.foreground.with-alpha(0.6);
                     wrap: word-wrap;
@@ -343,6 +542,7 @@ export component AppWindow inherits Window {
                         resume => { root.resume(item.id); }
                         retry => { root.retry(item.id); }
                         remove => { root.remove-id = item.id; }
+                        share => { root.share(item.url); }
                     }
                 }
             }
@@ -352,9 +552,7 @@ export component AppWindow inherits Window {
         if page == 1 : VerticalLayout {
             Header {
                 title: "Download hinzufügen";
-                HorizontalLayout {
-                    padding: 12px;
-                    alignment: end;
+                HeaderActions {
                     VerticalLayout {
                         alignment: center;
                         HeaderButton {
@@ -372,38 +570,37 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                     color: Palette.foreground;
                 }
-                url-input := LineEdit {
-                    placeholder-text: "https://…";
-                    input-type: InputType.text;
+                url-input := TextField {
+                    text <=> root.add-text;
+                    placeholder: "https://…";
                     accepted(text) => {
                         if text != "" {
                             root.add-url(text);
-                            self.text = "";
+                            root.add-text = "";
                             root.page = 0;
                         }
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    Button {
+                    PillButton {
                         text: "Einfügen";
-                        clicked => {
-                            url-input.select-all();
-                            url-input.paste();
-                        }
+                        kind: "tonal";
+                        clicked => { url-input.paste-replace(); }
                     }
-                    Button {
+                    PillButton {
                         text: "Leeren";
-                        clicked => { url-input.text = ""; }
+                        kind: "tonal";
+                        clicked => { root.add-text = ""; }
                     }
                     Rectangle { }
-                    Button {
+                    PillButton {
                         text: "Download starten";
-                        primary: true;
-                        enabled: url-input.text != "";
+                        kind: "filled";
+                        enabled: root.add-text != "";
                         clicked => {
-                            root.add-url(url-input.text);
-                            url-input.text = "";
+                            root.add-url(root.add-text);
+                            root.add-text = "";
                             root.page = 0;
                         }
                     }
@@ -424,9 +621,7 @@ export component AppWindow inherits Window {
         if page == 2 : VerticalLayout {
             Header {
                 title: "Einstellungen";
-                HorizontalLayout {
-                    padding: 12px;
-                    alignment: end;
+                HeaderActions {
                     VerticalLayout {
                         alignment: center;
                         HeaderButton {
@@ -436,46 +631,104 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
-                Text {
-                    text: "Max. Verbindungen pro Download (1–16)";
-                    color: Palette.foreground;
-                }
-                conn := SpinBox {
-                    minimum: 1;
-                    maximum: 16;
-                    value: root.set-max-connections;
-                }
-                Text {
-                    text: "Gleichzeitige Downloads (1–10)";
-                    color: Palette.foreground;
-                }
-                conc := SpinBox {
-                    minimum: 1;
-                    maximum: 10;
-                    value: root.set-max-concurrent;
-                }
-                Text {
-                    text: "Download-Ordner";
-                    color: Palette.foreground;
-                }
-                dir := LineEdit {
-                    text: root.set-download-dir;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    Button {
-                        text: "Speichern";
-                        primary: true;
-                        clicked => {
-                            root.save-settings(conn.value, conc.value, dir.text);
-                            root.page = 0;
+            flick := Flickable {
+                vertical-stretch: 1;
+                content-height: settings-layout.preferred-height;
+                settings-layout := VerticalLayout {
+                    width: flick.width;
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Max. Verbindungen pro Download";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    conn := Stepper {
+                        minimum: 1;
+                        maximum: 16;
+                        value: root.set-max-connections;
+                    }
+                    Text {
+                        text: "Gleichzeitige Downloads";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    conc := Stepper {
+                        minimum: 1;
+                        maximum: 10;
+                        value: root.set-max-concurrent;
+                    }
+                    Text {
+                        text: "Download-Ordner";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    dir := TextField {
+                        text: root.set-download-dir;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: "Langsames Netz automatisch meiden";
+                                color: Palette.foreground;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Multilink: Ist ein Netz pro Verbindung deutlich langsamer als das andere, bekommt es vorübergehend keine Verbindungen mehr und wird später erneut getestet.";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                checked <=> root.set-avoid-slow;
+                                toggled(on) => { root.toggle-avoid-slow(on); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Grundfarbe";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for c in root.presets : Swatch {
+                            swatch: c;
+                            selected: c == Theme.accent;
+                            clicked => {
+                                Theme.accent = c;
+                                root.accent-changed(c);
+                            }
+                        }
+                        Rectangle { }
+                    }
+                    HueSlider {
+                        hue: Theme.accent.to-hsv().hue;
+                        changed(h) => {
+                            Theme.accent = Colors.hsv(h, 0.7, 0.62);
+                            root.accent-changed(Theme.accent);
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        padding-top: 8px;
+                        PillButton {
+                            text: "Speichern";
+                            kind: "filled";
+                            clicked => {
+                                root.save-settings(conn.value, conc.value, dir.text);
+                                root.page = 0;
+                            }
                         }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
             }
         }
     }
@@ -487,11 +740,11 @@ export component AppWindow inherits Window {
         Rectangle {
             width: min(parent.width - 32px, 380px);
             height: dlg.preferred-height;
-            background: Palette.background;
+            background: Theme.bg;
             border-radius: 16px;
             dlg := VerticalLayout {
                 padding: 20px;
-                spacing: 14px;
+                spacing: 12px;
                 Text {
                     text: "Download entfernen?";
                     font-size: 18px;
@@ -503,21 +756,23 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                     color: Palette.foreground;
                 }
-                Button {
+                PillButton {
                     text: "Nur aus Liste entfernen";
+                    kind: "tonal";
                     clicked => {
                         root.remove(root.remove-id, false);
                         root.remove-id = "";
                     }
                 }
-                Button {
+                PillButton {
                     text: "Entfernen + Datei löschen";
+                    kind: "danger";
                     clicked => {
                         root.remove(root.remove-id, true);
                         root.remove-id = "";
                     }
                 }
-                Button {
+                PillButton {
                     text: "Abbrechen";
                     clicked => { root.remove-id = ""; }
                 }

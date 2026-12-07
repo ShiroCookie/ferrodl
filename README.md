@@ -23,6 +23,15 @@ per JSON-RPC gesteuert.
   Laufende Downloads werden beim Umschalten kurz pausiert und fortgesetzt, damit sich die
   Verbindungen sofort neu verteilen. Die Anzeige zeigt den Durchsatz pro Netz.
   Downloads mit nur einer Verbindung gehen direkt übers Standardnetz.
+- **Langsames Netz automatisch meiden** (Einstellung, standardmäßig an): Der Proxy misst je Netz den
+  Durchsatz pro Verbindung (gleitender Mittelwert über ~6 s). Schafft ein Netz weniger als 25 % des
+  besten, bekommt es vorübergehend keine Verbindungen mehr, und laufende Downloads werden umverteilt.
+  Nach 60 s wird es erneut getestet; fällt es wieder durch, verdoppelt sich die Pause (bis 16 min).
+  Das hilft vor allem gegen das „Warten auf die letzten langsamen Stücke“ am Ende eines Downloads.
+- **Teilen:** Links aus Browser & Co. per „Teilen → FerroDL“ empfangen (die App öffnet „Download
+  hinzufügen“ mit dem Link, Begleittext wird herausgefiltert). Jeder Download hat einen „Teilen“-Knopf
+  für seinen Link.
+- **Grundfarbe** wählbar (10 Vorgaben + Farbtonregler), Standard Grün; Hell-/Dunkelmodus folgt dem System.
 - Liste mit Fortschritt, Geschwindigkeit, Restzeit, aktiven Verbindungen; Pause/Fortsetzen,
   Wiederholen, Entfernen (optional mit Datei), alle pausieren/fortsetzen, Fertige leeren.
 - Mehrere Links auf einmal (durch Leerzeichen getrennt), „Einfügen“-Knopf.
@@ -39,6 +48,8 @@ per JSON-RPC gesteuert.
 | `src/manager.rs` | Worker-Thread: Befehle, Polling, Fallback-Logik, Multilink-Umschalten |
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
 | `src/lib.rs` | UI-Anbindung, Einstellungen, `android_main` |
+| `src/android_share.rs` | JNI-Brücke zum Teilen |
+| `java/…/MainActivity.java` | dünne Hülle um `NativeActivity`: empfängt geteilte Links, öffnet das Teilen-Menü |
 | `ui/app.slint` | Oberfläche |
 
 aria2c wird als `lib/arm64-v8a/libaria2c.so` ins APK gepackt. Android führt ab Version 10 nur
@@ -75,9 +86,8 @@ Headless-Test der Logik: `cargo run --example headless -- <url> ...`
 
 - Kein Foreground-Service: Downloads laufen weiter, solange Android den App-Prozess leben lässt.
   Wird er beendet, stoppt aria2 (`--stop-with-process`), und die Downloads werden beim nächsten
-  Start aus der Session fortgesetzt. Ein Foreground-Service bräuchte Java/Kotlin-Code.
-- Kein „Teilen → FerroDL“ aus dem Browser (bräuchte einen Intent-Filter mit Java-Code), Links
-  bitte über „Einfügen“ übernehmen.
-- Multilink verteilt Verbindungen gleichmäßig (Round-Robin), nicht gewichtet nach Netzgeschwindigkeit.
+  Start aus der Session fortgesetzt (getestet: harter Abbruch mitten im Download → wird fortgesetzt).
+  Ein Foreground-Service wäre mit der vorhandenen Java-Hülle der nächste Schritt.
+- Multilink verteilt Verbindungen reihum auf alle nicht gemiedenen Netze.
   Mobilfunk-Traffic kostet Datenvolumen.
 - Nur arm64 (praktisch alle aktuellen Geräte).

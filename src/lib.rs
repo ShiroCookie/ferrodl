@@ -1,6 +1,8 @@
 pub mod aria2;
 pub mod manager;
 pub mod multilink;
+#[cfg(target_os = "android")]
+mod android_share;
 pub mod probe;
 
 use manager::{Cmd, Manager, Settings, Snapshot};
@@ -30,11 +32,18 @@ struct Config {
     download_dir: String,
     rpc_secret: String,
     multilink: bool,
+    avoid_slow: bool,
+    /// Grundfarbe als #rrggbb
+    accent: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { max_connections: 8, max_concurrent: 3, download_dir: String::new(), rpc_secret: String::new(), multilink: false }
+        Config { max_connections: 8, max_concurrent: 3, download_dir: String::new(), rpc_secret: String::new(),
+            multilink: false,
+            avoid_slow: true,
+            accent: "#2e7d32".into(),
+        }
     }
 }
 
@@ -73,6 +82,7 @@ fn to_item(r: manager::Row) -> DownloadItem {
         eta: r.eta.into(),
         info: r.info.into(),
         error: r.error.into(),
+        url: r.url.into(),
     }
 }
 
@@ -103,6 +113,11 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         multilink: cfg.multilink,
     };
     ui.set_multilink_enabled(cfg.multilink);
+    ui.set_set_avoid_slow(cfg.avoid_slow);
+    multilink::global().set_avoid_slow(cfg.avoid_slow);
+    if let Some(c) = parse_hex_color(&cfg.accent) {
+        ui.global::<Theme>().set_accent(c);
+    }
     let _ = std::fs::create_dir_all(&settings.download_dir);
 
     let (tx, rx) = mpsc::channel::<Cmd>();
@@ -173,6 +188,49 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_pause_all({ let s = send.clone(); move || s(Cmd::PauseAll) });
     ui.on_resume_all({ let s = send.clone(); move || s(Cmd::ResumeAll) });
     ui.on_clear_finished({ let s = send.clone(); move || s(Cmd::ClearFinished) });
+    ui.on_toggle_avoid_slow({
+        let cfg_path = cfg_path.clone();
+        move |on| {
+            multilink::global().set_avoid_slow(on);
+            let mut cfg = load_config(&cfg_path);
+            cfg.avoid_slow = on;
+            save_config(&cfg_path, &cfg);
+        }
+    });
+    ui.on_accent_changed({
+        let cfg_path = cfg_path.clone();
+        move |c| {
+            let mut cfg = load_config(&cfg_path);
+            cfg.accent = format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+            save_config(&cfg_path, &cfg);
+        }
+    });
+    ui.on_share({
+        let weak = ui.as_weak();
+        move |url| {
+            #[cfg(target_os = "android")]
+            if android_share::share_text(&url) {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_message(format!("Link: {url}").into());
+            }
+        }
+    });
+    // Per "Teilen" aus anderen Apps empfangene Links abholen
+    let share_timer = slint::Timer::default();
+    {
+        let weak = ui.as_weak();
+        share_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(600), move || {
+            #[cfg(target_os = "android")]
+            if let (Some(text), Some(ui)) = (android_share::take_shared_text(), weak.upgrade()) {
+                ui.set_add_text(extract_links(&text).into());
+                ui.set_page(1);
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = &weak;
+        });
+    }
     ui.on_toggle_multilink({
         let s = send.clone();
         let cfg_path = cfg_path.clone();
@@ -208,12 +266,28 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     });
 
     ui.run()?;
+    drop(share_timer);
     let _ = tx.send(if p.keep_aria2_running { Cmd::Detach } else { Cmd::Quit });
     // Desktop: kurz warten, damit aria2 die Session speichert und sauber beendet
     if !p.keep_aria2_running {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     Ok(())
+}
+
+fn parse_hex_color(s: &str) -> Option<slint::Color> {
+    let v = u32::from_str_radix(s.trim_start_matches('#'), 16).ok()?;
+    Some(slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// Holt aus geteiltem Text (z.B. "Schau mal: https://… ") die Links heraus.
+pub fn extract_links(text: &str) -> String {
+    let links: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',' | ';')))
+        .filter(|w| w.contains("://") || w.starts_with("magnet:"))
+        .collect();
+    if links.is_empty() { text.trim().to_string() } else { links.join(" ") }
 }
 
 /// rustls mit `ring` (kleiner und problemlos fuer Android cross-kompilierbar).
@@ -288,5 +362,16 @@ pub fn desktop_platform() -> Platform {
         data_dir,
         ca_bundle: None,
         keep_aria2_running: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn links_from_shared_text() {
+        assert_eq!(extract_links("Schau mal: https://a.de/x.iso (neu), sonst ftp://b/c"), "https://a.de/x.iso ftp://b/c");
+        assert_eq!(extract_links("  nur text "), "nur text");
+        assert_eq!(parse_hex_color("#2e7d32"), Some(slint::Color::from_rgb_u8(0x2e, 0x7d, 0x32)));
     }
 }

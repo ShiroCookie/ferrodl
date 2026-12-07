@@ -7,7 +7,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Netz gilt als zu langsam, wenn es pro Verbindung weniger als diesen Anteil des besten Netzes schafft
+const SLOW_RATIO: f64 = 0.25;
+/// Messpunkte (je ~0,7 s), bevor entschieden wird (TCP-Anlauf abwarten)
+const MIN_SAMPLES: u32 = 8;
+/// erste Sperrzeit, verdoppelt sich bei jedem erneuten Durchfallen (max. 16 min)
+const COOLDOWN_SECS: u64 = 60;
 
 pub const PROXY_PORT: u16 = crate::aria2::RPC_PORT + 1;
 
@@ -52,6 +59,10 @@ pub struct Multilink {
     rr: AtomicUsize,
     /// empfangene Bytes je Kind (Index = Kind as usize)
     rx_bytes: [AtomicU64; 4],
+    /// offene Tunnel je Kind
+    conns: [AtomicUsize; 4],
+    avoid_slow: AtomicBool,
+    eval: Mutex<Eval>,
     pub proxy_ok: bool,
     #[cfg(target_os = "android")]
     cell_request: Mutex<Option<jni::objects::GlobalRef>>,
@@ -69,6 +80,9 @@ pub fn global() -> Arc<Multilink> {
                 paths: Mutex::new(Vec::new()),
                 rr: AtomicUsize::new(0),
                 rx_bytes: Default::default(),
+                conns: Default::default(),
+                avoid_slow: AtomicBool::new(true),
+                eval: Mutex::new(Eval::new()),
                 proxy_ok: listener.is_ok(),
                 #[cfg(target_os = "android")]
                 cell_request: Mutex::new(None),
@@ -115,6 +129,80 @@ impl Multilink {
         self.paths.lock().unwrap().clone()
     }
 
+    pub fn set_avoid_slow(&self, on: bool) {
+        self.avoid_slow.store(on, Ordering::Relaxed);
+        if !on {
+            let mut e = self.eval.lock().unwrap();
+            e.blocked = None;
+            e.reset();
+        }
+    }
+
+    /// Netz, das gerade wegen Langsamkeit gemieden wird, und Sekunden bis zum naechsten Test
+    pub fn blocked(&self) -> Option<(Kind, u64)> {
+        self.eval
+            .lock()
+            .unwrap()
+            .blocked
+            .map(|(k, until)| (k, until.saturating_duration_since(Instant::now()).as_secs()))
+    }
+
+    /// Wird regelmaessig (~0,7 s) vom Manager aufgerufen. Liefert `true`, wenn sich die
+    /// Verteilung geaendert hat und laufende Downloads neu verbunden werden sollten.
+    pub fn evaluate(&self) -> bool {
+        let now = self.rx_counters();
+        let conns: [usize; 4] = std::array::from_fn(|i| self.conns[i].load(Ordering::Relaxed));
+        let mut e = self.eval.lock().unwrap();
+        let dt = e.at.elapsed().as_secs_f64().max(0.05);
+        let rates: [f64; 4] = std::array::from_fn(|i| (now[i] - e.last[i]) as f64 / dt);
+        e.last = now;
+        e.at = Instant::now();
+
+        // Sperre abgelaufen -> Netz erneut testen
+        if let Some((_, until)) = e.blocked {
+            if Instant::now() >= until {
+                e.blocked = None;
+                e.reset();
+                return true;
+            }
+            return false;
+        }
+        if !self.enabled() || !self.avoid_slow.load(Ordering::Relaxed) {
+            e.reset();
+            return false;
+        }
+        // nur echte Netze vergleichen (nicht "Standard"), und nur wenn mind. 2 gleichzeitig laden
+        let active: Vec<usize> = (1..4).filter(|&k| conns[k] > 0).collect();
+        if active.len() < 2 {
+            e.reset();
+            return false;
+        }
+        for &k in &active {
+            let per_conn = rates[k] / conns[k] as f64;
+            e.ewma[k] = if e.samples == 0 { per_conn } else { 0.7 * e.ewma[k] + 0.3 * per_conn };
+        }
+        e.samples += 1;
+        e.since_retest += 1;
+        if e.since_retest > 60 {
+            e.strikes = 0; // lange genug gut gelaufen
+        }
+        if e.samples < MIN_SAMPLES {
+            return false;
+        }
+        let best = active.iter().map(|&k| e.ewma[k]).fold(0.0, f64::max);
+        let slow = active.iter().copied().find(|&k| e.ewma[k] < best * SLOW_RATIO);
+        if let Some(k) = slow {
+            let secs = (COOLDOWN_SECS << e.strikes.min(4)).min(960);
+            e.strikes += 1;
+            e.since_retest = 0;
+            let kind = [Kind::Default, Kind::Wifi, Kind::Cellular, Kind::Other][k];
+            e.blocked = Some((kind, Instant::now() + Duration::from_secs(secs)));
+            e.reset();
+            return true;
+        }
+        false
+    }
+
     pub fn rx_counters(&self) -> [u64; 4] {
         std::array::from_fn(|i| self.rx_bytes[i].load(Ordering::Relaxed))
     }
@@ -127,8 +215,13 @@ impl Multilink {
         if paths.len() < 2 {
             return None;
         }
-        let i = self.rr.fetch_add(1, Ordering::Relaxed) % paths.len();
-        Some(paths[i].clone())
+        let blocked = self.eval.lock().unwrap().blocked.map(|(k, _)| k);
+        let usable: Vec<&NetPath> = paths.iter().filter(|p| Some(p.kind) != blocked).collect();
+        if usable.is_empty() {
+            return None;
+        }
+        let i = self.rr.fetch_add(1, Ordering::Relaxed) % usable.len();
+        Some(usable[i].clone())
     }
 
     fn handle(&self, mut client: TcpStream) -> std::io::Result<()> {
@@ -174,6 +267,15 @@ impl Multilink {
         if path.is_none() {
             kind = Kind::Default;
         }
+
+        self.conns[kind as usize].fetch_add(1, Ordering::Relaxed);
+        struct Dec<'a>(&'a AtomicUsize);
+        impl Drop for Dec<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let _dec = Dec(&self.conns[kind as usize]);
 
         // Daten, die evtl. schon im BufReader stecken, weiterreichen
         let buffered = reader.buffer().to_vec();
@@ -246,6 +348,27 @@ fn connect_via(target: &str, route: &Route) -> std::io::Result<TcpStream> {
         }
     }
     Err(last)
+}
+
+struct Eval {
+    last: [u64; 4],
+    at: Instant,
+    /// gleitender Mittelwert: Bytes/s pro Verbindung je Kind
+    ewma: [f64; 4],
+    samples: u32,
+    since_retest: u32,
+    strikes: u32,
+    blocked: Option<(Kind, Instant)>,
+}
+
+impl Eval {
+    fn new() -> Self {
+        Eval { last: [0; 4], at: Instant::now(), ewma: [0.0; 4], samples: 0, since_retest: 0, strikes: 0, blocked: None }
+    }
+    fn reset(&mut self) {
+        self.ewma = [0.0; 4];
+        self.samples = 0;
+    }
 }
 
 // ------------------------------------------------------------------ Netze finden

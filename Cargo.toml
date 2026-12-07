@@ -42,6 +42,8 @@ apk_name = "FerroDL"
 build_targets = ["aarch64-linux-android"]
 # enthaelt arm64-v8a/libaria2c.so (siehe scripts/fetch-aria2.sh)
 runtime_libs = "android-libs"
+# Java-Huelle (MainActivity): Teilen empfangen/senden
+java_sources = "java"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
@@ -61,3 +63,23 @@ name = "android.permission.CHANGE_NETWORK_STATE"
 label = "FerroDL"
 # aria2c muss als echte Datei im nativeLibraryDir liegen, sonst ist es nicht ausfuehrbar
 extract_native_libs = true
+
+[[package.metadata.android.application.activity]]
+name = "dev.ferrodl.app.MainActivity"
+# Geteilte Links landen in der laufenden Instanz (onNewIntent)
+launch_mode = "singleTask"
+config_changes = "orientation|keyboardHidden|keyboard|screenSize|screenLayout|uiMode"
+
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.lib_name"
+value = "ferrodl"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
+
+# "Teilen -> FerroDL" fuer Text/Links
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.SEND"]
+categories = ["android.intent.category.DEFAULT"]
+data = [{ mime_type = "text/plain" }]
