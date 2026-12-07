@@ -101,6 +101,13 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         cfg.download_dir = p.default_download_dir.display().to_string();
     }
     save_config(&cfg_path, &cfg);
+    // Absturz beim letzten Lauf? Meldung anzeigen (erste Zeile genuegt)
+    let crash_file = p.data_dir.join("crash.txt");
+    if let Ok(c) = std::fs::read_to_string(&crash_file) {
+        let first = c.lines().next().unwrap_or("").to_string();
+        ui.set_message(format!("Letzter Absturz: {first}").into());
+        let _ = std::fs::remove_file(&crash_file);
+    }
 
     ui.set_set_max_connections(cfg.max_connections as i32);
     ui.set_set_max_concurrent(cfg.max_concurrent as i32);
@@ -304,8 +311,12 @@ pub fn install_tls_provider() {
 #[no_mangle]
 fn android_main(app: slint::android::AndroidApp) {
     let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp/ferrodl"));
+    install_android_panic_hook(data_dir.join("crash.txt"));
+    alog("android_main gestartet");
     let external = app.external_data_path();
-    slint::android::init(app).expect("Slint Android-Backend");
+    if let Err(e) = slint::android::init(app) {
+        panic!("Slint Android-Backend: {e}");
+    }
 
     // Bevorzugt der oeffentliche Download-Ordner (Android 11+ erlaubt dort Dateien ohne
     // Berechtigung), sonst der App-eigene Ordner auf dem externen Speicher.
@@ -324,8 +335,34 @@ fn android_main(app: slint::android::AndroidApp) {
         keep_aria2_running: true,
     };
     if let Err(e) = run(platform) {
-        eprintln!("FerroDL: {e}");
+        alog(&format!("run() fehlgeschlagen: {e}"));
     }
+}
+
+/// Schreibt ins Android-Log (logcat, Tag "FerroDL"); stderr geht auf Android verloren.
+#[cfg(target_os = "android")]
+pub(crate) fn alog(msg: &str) {
+    extern "C" {
+        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    let tag = c"FerroDL";
+    // logcat kuerzt lange Zeilen -> in Stuecken schreiben
+    for chunk in msg.as_bytes().chunks(3000) {
+        let text = std::ffi::CString::new(chunk.iter().copied().filter(|b| *b != 0).collect::<Vec<u8>>())
+            .unwrap_or_default();
+        unsafe { __android_log_write(6 /* ERROR */, tag.as_ptr(), text.as_ptr()) };
+    }
+}
+
+/// Rust-Panics landen sonst nirgends: ins logcat und in eine Datei schreiben,
+/// die beim naechsten Start angezeigt wird.
+#[cfg(target_os = "android")]
+fn install_android_panic_hook(crash_file: PathBuf) {
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("{info}\n\n{}", std::backtrace::Backtrace::force_capture());
+        alog(&format!("PANIC: {msg}"));
+        let _ = std::fs::write(&crash_file, &msg);
+    }));
 }
 
 /// Ordner, in den Android die nativen Libraries entpackt hat (dort liegt libaria2c.so).
