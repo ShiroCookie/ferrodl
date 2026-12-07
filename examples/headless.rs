@@ -24,8 +24,10 @@ fn main() {
             if let Some(m) = s.message { println!("MSG: {m}"); }
             for r in s.rows {
                 println!("  [{:<8}] {:<10} {:>5.0}% {:<22} {:<12} | {} {}", r.state, r.name, r.progress * 100.0, r.sizes, r.speed, r.info, r.error);
+                if !r.links.is_empty() { println!("      Wege: {}  (Mobil-Anteil {:.2})", r.links, r.mobile_share); }
             }
             println!("-- {} | Multilink: {} | rx={:?}", s.global, s.multilink, ferrodl::multilink::global().rx_counters());
+            
         }))
         .run()
     });

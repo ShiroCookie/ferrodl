@@ -83,6 +83,8 @@ fn to_item(r: manager::Row) -> DownloadItem {
         info: r.info.into(),
         error: r.error.into(),
         url: r.url.into(),
+        links: r.links.into(),
+        mobile_share: r.mobile_share,
     }
 }
 

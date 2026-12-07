@@ -23,6 +23,12 @@ per JSON-RPC gesteuert.
   Laufende Downloads werden beim Umschalten kurz pausiert und fortgesetzt, damit sich die
   Verbindungen sofort neu verteilen. Die Anzeige zeigt den Durchsatz pro Netz.
   Downloads mit nur einer Verbindung gehen direkt übers Standardnetz.
+- **Aufteilung pro Download:** Läuft ein Download über mehrere Netze, zeigt seine Karte einen
+  Zweifarben-Balken (Grundfarbe = WLAN, Orange = Mobil) und z. B.
+  „WLAN 10,8 MB (77 %) · 1,7 MB/s   Mobil 3,3 MB (23 %) · 477 KB/s“. Dafür bekommt jeder
+  Multi-Download eine eigene gid, die aria2 als Proxy-Benutzernamen mitschickt; so ordnet der Proxy
+  jedes Byte Download und Netz zu. Gezählt wird, was über die Leitung kam (inkl. etwas Protokoll-Overhead).
+  Die Werte gelten bis zum App-Neustart.
 - **Langsames Netz automatisch meiden** (Einstellung, standardmäßig an): Der Proxy misst je Netz den
   Durchsatz pro Verbindung (gleitender Mittelwert über ~6 s). Schafft ein Netz weniger als 25 % des
   besten, bekommt es vorübergehend keine Verbindungen mehr, und laufende Downloads werden umverteilt.

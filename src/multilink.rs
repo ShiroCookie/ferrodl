@@ -6,6 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,8 @@ pub struct Multilink {
     conns: [AtomicUsize; 4],
     avoid_slow: AtomicBool,
     eval: Mutex<Eval>,
+    /// empfangene Bytes je Download (gid aus dem Proxy-Benutzernamen) und Kind
+    per_dl: Mutex<HashMap<String, Arc<[AtomicU64; 4]>>>,
     pub proxy_ok: bool,
     #[cfg(target_os = "android")]
     cell_request: Mutex<Option<jni::objects::GlobalRef>>,
@@ -83,6 +86,7 @@ pub fn global() -> Arc<Multilink> {
                 conns: Default::default(),
                 avoid_slow: AtomicBool::new(true),
                 eval: Mutex::new(Eval::new()),
+                per_dl: Mutex::new(HashMap::new()),
                 proxy_ok: listener.is_ok(),
                 #[cfg(target_os = "android")]
                 cell_request: Mutex::new(None),
@@ -203,6 +207,16 @@ impl Multilink {
         false
     }
 
+    /// Bytes je Kind, die ueber den Proxy fuer diesen Download geflossen sind
+    pub fn per_download(&self, gid: &str) -> Option<[u64; 4]> {
+        let m = self.per_dl.lock().unwrap();
+        m.get(gid).map(|c| std::array::from_fn(|i| c[i].load(Ordering::Relaxed)))
+    }
+
+    pub fn forget(&self, gid: &str) {
+        self.per_dl.lock().unwrap().remove(gid);
+    }
+
     pub fn rx_counters(&self) -> [u64; 4] {
         std::array::from_fn(|i| self.rx_bytes[i].load(Ordering::Relaxed))
     }
@@ -229,10 +243,23 @@ impl Multilink {
         let mut reader = BufReader::new(client.try_clone()?);
         let mut first = String::new();
         reader.read_line(&mut first)?;
+        let mut tag: Option<String> = None;
         loop {
             let mut l = String::new();
             if reader.read_line(&mut l)? == 0 || l == "\r\n" || l == "\n" {
                 break;
+            }
+            // aria2 schickt die gid des Downloads als Proxy-Benutzername (all-proxy-user)
+            if let Some((k, v)) = l.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("proxy-authorization") {
+                    tag = v
+                        .trim()
+                        .strip_prefix("Basic ")
+                        .and_then(base64_decode)
+                        .and_then(|d| String::from_utf8(d).ok())
+                        .and_then(|up| up.split(':').next().map(str::to_owned))
+                        .filter(|u| !u.is_empty());
+                }
             }
         }
         let mut parts = first.split_whitespace();
@@ -289,6 +316,7 @@ impl Multilink {
             let _ = std::io::copy(&mut cl_r, &mut up_w);
             let _ = up_w.shutdown(Shutdown::Write);
         });
+        let dl_counter = tag.map(|t| self.per_dl.lock().unwrap().entry(t).or_default().clone());
         // Server -> Client (Download-Richtung, wird gezaehlt)
         let mut up_r = upstream;
         let mut buf = vec![0u8; 64 * 1024];
@@ -298,6 +326,9 @@ impl Multilink {
                 Ok(n) => n,
             };
             self.rx_bytes[kind as usize].fetch_add(n as u64, Ordering::Relaxed);
+            if let Some(c) = &dl_counter {
+                c[kind as usize].fetch_add(n as u64, Ordering::Relaxed);
+            }
             if client.write_all(&buf[..n]).is_err() {
                 break;
             }
@@ -348,6 +379,37 @@ fn connect_via(target: &str, route: &Route) -> std::io::Result<TcpStream> {
         }
     }
     Err(last)
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut buf, mut bits) = (0u32, 0u32);
+    for c in s.trim().bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn b64() {
+        assert_eq!(super::base64_decode("YWJjZDEyMzQ6eA==").unwrap(), b"abcd1234:x");
+    }
 }
 
 struct Eval {

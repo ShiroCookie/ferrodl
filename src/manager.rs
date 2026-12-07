@@ -43,6 +43,10 @@ pub struct Row {
     pub id: String,
     pub name: String,
     pub url: String,
+    /// Aufteilung WLAN/Mobil (leer, wenn nur ein Weg genutzt wurde)
+    pub links: String,
+    /// Anteil Mobilfunk an den bisher geladenen Bytes (0..1), negativ = keine Anzeige
+    pub mobile_share: f32,
     pub state: String,
     pub state_text: String,
     pub progress: f32,
@@ -91,6 +95,8 @@ pub struct Manager {
     last_rx: ([u64; 4], Instant),
     /// geglaettete Anzeige-Raten je Netz
     shown: [f64; 4],
+    /// je Download: letzte Bytezaehler und geglaettete Raten je Netz
+    dl_rates: HashMap<String, ([u64; 4], [f64; 4])>,
 }
 
 impl Manager {
@@ -118,6 +124,7 @@ impl Manager {
             ticks: 0,
             last_rx: ([0; 4], Instant::now()),
             shown: [0.0; 4],
+            dl_rates: HashMap::new(),
         }
     }
 
@@ -275,6 +282,11 @@ impl Manager {
         if let (true, Some(proxy)) = (conns > 1, self.ml.proxy_url()) {
             opts["all-proxy"] = json!(proxy);
             opts["proxy-method"] = json!("tunnel");
+            // eigene gid, die aria2 als Proxy-Benutzer mitschickt -> Bytes je Download und Netz
+            let gid = new_gid();
+            opts["gid"] = json!(gid);
+            opts["all-proxy-user"] = json!(gid);
+            opts["all-proxy-passwd"] = json!("ferrodl");
         }
         if let Some(o) = out.filter(|o| !o.is_empty()) {
             opts["out"] = json!(o);
@@ -421,10 +433,12 @@ impl Manager {
                 ..Default::default()
             })
             .collect();
-        for v in active.as_array().into_iter().flatten()
+        let all: Vec<&Value> = active.as_array().into_iter().flatten()
             .chain(waiting.as_array().into_iter().flatten())
             .chain(stopped.iter().rev())
-        {
+            .collect();
+        self.update_dl_rates(&all);
+        for v in all {
             rows.push(self.make_row(v));
         }
 
@@ -481,6 +495,51 @@ impl Manager {
         s
     }
 
+    fn update_dl_rates(&mut self, all: &[&Value]) {
+        let secs = 0.7_f64; // Takt der Abfrage
+        let mut seen = HashSet::new();
+        for v in all {
+            let gid = v["gid"].as_str().unwrap_or_default();
+            seen.insert(gid.to_string());
+            let Some(now) = self.ml.per_download(gid) else { continue };
+            let e = self.dl_rates.entry(gid.to_string()).or_insert((now, [0.0; 4]));
+            for i in 0..4 {
+                let r = now[i].saturating_sub(e.0[i]) as f64 / secs;
+                e.1[i] = 0.6 * e.1[i] + 0.4 * r;
+            }
+            e.0 = now;
+        }
+        // entfernte Downloads vergessen
+        let gone: Vec<String> = self.dl_rates.keys().filter(|g| !seen.contains(*g)).cloned().collect();
+        for g in gone {
+            self.dl_rates.remove(&g);
+            self.ml.forget(&g);
+        }
+    }
+
+    /// "WLAN 31,2 MB (78 %) · 2,1 MB/s   Mobil 8,6 MB (22 %) · 0,6 MB/s"
+    fn link_split(&self, gid: &str, active: bool) -> (String, f32) {
+        let Some((tot, rates)) = self.dl_rates.get(gid) else { return (String::new(), -1.0) };
+        let kinds = [Kind::Default, Kind::Wifi, Kind::Cellular, Kind::Other];
+        let used: Vec<usize> = (0..4).filter(|&i| tot[i] > 0).collect();
+        if used.len() < 2 {
+            return (String::new(), -1.0);
+        }
+        let sum: u64 = tot.iter().sum();
+        let parts: Vec<String> = used
+            .iter()
+            .map(|&i| {
+                let pct = (tot[i] as f64 * 100.0 / sum as f64).round();
+                let mut p = format!("{} {} ({pct:.0} %)", kinds[i].label(), human(tot[i]));
+                if active {
+                    p.push_str(&format!(" · {}/s", human(rates[i] as u64)));
+                }
+                p
+            })
+            .collect();
+        (parts.join("   "), tot[Kind::Cellular as usize] as f32 / sum as f32)
+    }
+
     fn make_row(&self, v: &Value) -> Row {
         let gid = v["gid"].as_str().unwrap_or_default().to_string();
         let status = v["status"].as_str().unwrap_or("").to_string();
@@ -534,8 +593,16 @@ impl Manager {
             String::new()
         };
         let url = v["files"][0]["uris"][0]["uri"].as_str().unwrap_or_default().to_string();
-        Row { id: gid, name, url, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error }
+        let (links, mobile_share) = self.link_split(&gid, status == "active");
+        Row { id: gid, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error }
     }
+}
+
+fn new_gid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    format!("{:016x}", h.finish() | (1 << 63))
 }
 
 fn delete_files(st: &Value) {

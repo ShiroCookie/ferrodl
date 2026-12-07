@@ -4,6 +4,10 @@ export struct DownloadItem {
     id: string,
     name: string,
     url: string,
+    // Aufteilung der Bytes auf WLAN/Mobil, leer = nur ein Weg genutzt
+    links: string,
+    // Anteil Mobilfunk 0..1, negativ = keine Anzeige
+    mobile-share: float,
     // active | waiting | paused | error | complete | removed | probing
     state: string,
     state-text: string,
@@ -23,6 +27,7 @@ export global Theme {
     out property <color> tonal: accent.with-alpha(0.14);
     out property <color> danger: #d64545;
     out property <color> success: #2e9e5b;
+    out property <color> mobile: #f39c12;
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     // Flaechen leicht in der Grundfarbe getoent
     out property <color> bg: dark ? #121212.mix(accent, 0.94) : #fbfbfb.mix(accent, 0.96);
@@ -226,6 +231,27 @@ component DownloadCard inherits Rectangle {
                 text: item.eta;
                 font-size: 12px;
                 color: Palette.control-foreground.with-alpha(0.75);
+            }
+        }
+        if item.links != "" : VerticalLayout {
+            spacing: 3px;
+            // Anteil WLAN (Grundfarbe) | Mobil (orange)
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                clip: true;
+                background: Theme.accent.with-alpha(0.75);
+                Rectangle {
+                    x: parent.width * (1 - max(0, item.mobile-share));
+                    width: parent.width * max(0, item.mobile-share);
+                    background: Theme.mobile;
+                }
+            }
+            Text {
+                text: item.links;
+                font-size: 11px;
+                wrap: word-wrap;
+                color: Palette.foreground.with-alpha(0.75);
             }
         }
         if item.info != "" : Text {
