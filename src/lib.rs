@@ -1,0 +1,292 @@
+pub mod aria2;
+pub mod manager;
+pub mod multilink;
+pub mod probe;
+
+use manager::{Cmd, Manager, Settings, Snapshot};
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
+
+slint::include_modules!();
+
+/// Plattformabhaengige Pfade
+pub struct Platform {
+    pub data_dir: PathBuf,
+    pub default_download_dir: PathBuf,
+    pub aria2_bin: PathBuf,
+    pub ca_bundle: Option<PathBuf>,
+    /// Android: aria2 beim Schliessen der Activity weiterlaufen lassen
+    pub keep_aria2_running: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Config {
+    max_connections: u32,
+    max_concurrent: u32,
+    download_dir: String,
+    rpc_secret: String,
+    multilink: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { max_connections: 8, max_concurrent: 3, download_dir: String::new(), rpc_secret: String::new(), multilink: false }
+    }
+}
+
+fn load_config(path: &Path) -> Config {
+    std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+fn save_config(path: &Path, c: &Config) {
+    if let Ok(d) = serde_json::to_vec_pretty(c) {
+        let _ = std::fs::write(path, d);
+    }
+}
+
+fn random_secret() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut s = String::new();
+    for i in 0..2u8 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u8(i);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        h.write_u32(std::process::id());
+        s.push_str(&format!("{:016x}", h.finish()));
+    }
+    s
+}
+
+fn to_item(r: manager::Row) -> DownloadItem {
+    DownloadItem {
+        id: r.id.into(),
+        name: r.name.into(),
+        state: r.state.into(),
+        state_text: r.state_text.into(),
+        progress: r.progress,
+        sizes: r.sizes.into(),
+        speed: r.speed.into(),
+        eta: r.eta.into(),
+        info: r.info.into(),
+        error: r.error.into(),
+    }
+}
+
+pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
+    install_tls_provider();
+    let ui = AppWindow::new()?;
+    std::fs::create_dir_all(&p.data_dir).ok();
+    let cfg_path = p.data_dir.join("settings.json");
+    let mut cfg = load_config(&cfg_path);
+    if cfg.rpc_secret.is_empty() {
+        cfg.rpc_secret = random_secret();
+    }
+    if cfg.download_dir.is_empty() {
+        cfg.download_dir = p.default_download_dir.display().to_string();
+    }
+    save_config(&cfg_path, &cfg);
+
+    ui.set_set_max_connections(cfg.max_connections as i32);
+    ui.set_set_max_concurrent(cfg.max_concurrent as i32);
+    ui.set_set_download_dir(cfg.download_dir.clone().into());
+    let model = Rc::new(VecModel::<DownloadItem>::default());
+    ui.set_downloads(ModelRc::from(model.clone()));
+
+    let settings = Settings {
+        max_connections: cfg.max_connections,
+        max_concurrent: cfg.max_concurrent,
+        download_dir: PathBuf::from(&cfg.download_dir),
+        multilink: cfg.multilink,
+    };
+    ui.set_multilink_enabled(cfg.multilink);
+    let _ = std::fs::create_dir_all(&settings.download_dir);
+
+    let (tx, rx) = mpsc::channel::<Cmd>();
+
+    // ---- Worker-Thread: startet aria2 und laeuft dann in der Manager-Schleife ----
+    {
+        let weak = ui.as_weak();
+        let tx2 = tx.clone();
+        let launch = aria2::LaunchConfig {
+            binary: p.aria2_bin.clone(),
+            data_dir: p.data_dir.clone(),
+            download_dir: settings.download_dir.clone(),
+            ca_bundle: p.ca_bundle.clone(),
+            secret: cfg.rpc_secret.clone(),
+            max_concurrent: cfg.max_concurrent,
+        };
+        std::thread::spawn(move || {
+            let push = {
+                let weak = weak.clone();
+                move |snap: Snapshot| {
+                    let weak = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        ui.set_global_stat(snap.global.into());
+                        ui.set_multilink_status(snap.multilink.into());
+                        if let Some(m) = snap.message {
+                            ui.set_message(m.into());
+                        }
+                        let rows = ui.get_downloads();
+                        let Some(model) = rows.as_any().downcast_ref::<VecModel<DownloadItem>>() else { return };
+                        let items: Vec<DownloadItem> = snap.rows.into_iter().map(to_item).collect();
+                        if model.row_count() == items.len() {
+                            for (i, it) in items.into_iter().enumerate() {
+                                if model.row_data(i).as_ref() != Some(&it) {
+                                    model.set_row_data(i, it);
+                                }
+                            }
+                        } else {
+                            model.set_vec(items);
+                        }
+                    });
+                }
+            };
+            match aria2::Aria2::start(launch) {
+                Ok(aria) => Manager::new(aria, settings, tx2, rx, Box::new(push)).run(),
+                Err(e) => push(Snapshot {
+                    rows: vec![],
+                    global: "aria2 nicht gestartet".into(),
+                    message: Some(e),
+                    multilink: String::new(),
+                }),
+            }
+        });
+    }
+
+    // ---- UI-Callbacks -> Befehle an den Worker ----
+    let send = {
+        let tx = tx.clone();
+        move |c: Cmd| {
+            let _ = tx.send(c);
+        }
+    };
+    ui.on_add_url({ let s = send.clone(); move |u| s(Cmd::Add(u.to_string())) });
+    ui.on_pause({ let s = send.clone(); move |g| s(Cmd::Pause(g.to_string())) });
+    ui.on_resume({ let s = send.clone(); move |g| s(Cmd::Resume(g.to_string())) });
+    ui.on_retry({ let s = send.clone(); move |g| s(Cmd::Retry(g.to_string())) });
+    ui.on_remove({ let s = send.clone(); move |g, del| s(Cmd::Remove(g.to_string(), del)) });
+    ui.on_pause_all({ let s = send.clone(); move || s(Cmd::PauseAll) });
+    ui.on_resume_all({ let s = send.clone(); move || s(Cmd::ResumeAll) });
+    ui.on_clear_finished({ let s = send.clone(); move || s(Cmd::ClearFinished) });
+    ui.on_toggle_multilink({
+        let s = send.clone();
+        let cfg_path = cfg_path.clone();
+        move |on| {
+            let mut cfg = load_config(&cfg_path);
+            cfg.multilink = on;
+            save_config(&cfg_path, &cfg);
+            s(Cmd::Multilink(on))
+        }
+    });
+    ui.on_save_settings({
+        let s = send.clone();
+        let weak = ui.as_weak();
+        let cfg_path = cfg_path.clone();
+        move |conn, conc, dir| {
+            let mut cfg = load_config(&cfg_path);
+            cfg.max_connections = conn.clamp(1, 16) as u32;
+            cfg.max_concurrent = conc.clamp(1, 10) as u32;
+            cfg.download_dir = dir.trim().to_string();
+            save_config(&cfg_path, &cfg);
+            if let Some(ui) = weak.upgrade() {
+                ui.set_set_max_connections(cfg.max_connections as i32);
+                ui.set_set_max_concurrent(cfg.max_concurrent as i32);
+                ui.set_set_download_dir(cfg.download_dir.clone().into());
+            }
+            s(Cmd::Settings(Settings {
+                max_connections: cfg.max_connections,
+                max_concurrent: cfg.max_concurrent,
+                download_dir: PathBuf::from(cfg.download_dir),
+                multilink: cfg.multilink,
+            }))
+        }
+    });
+
+    ui.run()?;
+    let _ = tx.send(if p.keep_aria2_running { Cmd::Detach } else { Cmd::Quit });
+    // Desktop: kurz warten, damit aria2 die Session speichert und sauber beendet
+    if !p.keep_aria2_running {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+/// rustls mit `ring` (kleiner und problemlos fuer Android cross-kompilierbar).
+pub fn install_tls_provider() {
+    #[allow(deprecated)] // ring: kein Post-Quantum-KEX, fuer einen Range-Check unkritisch
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+// ------------------------------------------------------------------ Android
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: slint::android::AndroidApp) {
+    let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp/ferrodl"));
+    let external = app.external_data_path();
+    slint::android::init(app).expect("Slint Android-Backend");
+
+    // Bevorzugt der oeffentliche Download-Ordner (Android 11+ erlaubt dort Dateien ohne
+    // Berechtigung), sonst der App-eigene Ordner auf dem externen Speicher.
+    let public = PathBuf::from("/storage/emulated/0/Download/FerroDL");
+    let default_download_dir = if dir_writable(&public) {
+        public
+    } else {
+        external.map(|e| e.join("Download")).unwrap_or_else(|| data_dir.join("Download"))
+    };
+
+    let platform = Platform {
+        aria2_bin: native_lib_dir().map(|d| d.join("libaria2c.so")).unwrap_or_else(|| PathBuf::from("libaria2c.so")),
+        ca_bundle: aria2::build_ca_bundle(&data_dir.join("ca-bundle.pem")),
+        data_dir,
+        default_download_dir,
+        keep_aria2_running: true,
+    };
+    if let Err(e) = run(platform) {
+        eprintln!("FerroDL: {e}");
+    }
+}
+
+/// Ordner, in den Android die nativen Libraries entpackt hat (dort liegt libaria2c.so).
+#[cfg(target_os = "android")]
+fn native_lib_dir() -> Option<PathBuf> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    maps.lines()
+        .filter_map(|l| l.split_whitespace().nth(5))
+        .find(|p| p.ends_with("/libferrodl.so") && !p.contains('!'))
+        .and_then(|p| Path::new(p).parent().map(Path::to_path_buf))
+}
+
+#[allow(dead_code)]
+fn dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".ferrodl-write-test");
+    let ok = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+// ------------------------------------------------------------------ Desktop
+
+#[cfg(not(target_os = "android"))]
+pub fn desktop_platform() -> Platform {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("ferrodl");
+    Platform {
+        aria2_bin: std::env::var_os("FERRODL_ARIA2C").map(PathBuf::from).unwrap_or_else(|| "aria2c".into()),
+        default_download_dir: home.join("Downloads/FerroDL"),
+        data_dir,
+        ca_bundle: None,
+        keep_aria2_running: false,
+    }
+}

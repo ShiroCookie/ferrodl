@@ -1,0 +1,3 @@
+/target
+/android-libs/**/*.so
+*.keystore

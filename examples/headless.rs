@@ -1,0 +1,42 @@
+//! Headless-Test der Download-Logik (ohne UI): cargo run --example headless -- <url>...
+use ferrodl::{aria2, manager::*};
+use std::time::Duration;
+
+fn main() {
+    let base = std::env::temp_dir().join("ferrodl-headless");
+    let _ = std::fs::remove_dir_all(&base);
+    ferrodl::install_tls_provider();
+    let aria = aria2::Aria2::start(aria2::LaunchConfig {
+        binary: "aria2c".into(),
+        data_dir: base.join("data"),
+        download_dir: base.join("dl"),
+        ca_bundle: None,
+        secret: "test".into(),
+        max_concurrent: 5,
+    })
+    .expect("aria2 start");
+    let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx2 = tx.clone();
+    let t = std::thread::spawn(move || {
+        Manager::new(aria, settings, tx2, rx, Box::new(|s: Snapshot| {
+            if let Some(m) = s.message { println!("MSG: {m}"); }
+            for r in s.rows {
+                println!("  [{:<8}] {:<10} {:>5.0}% {:<22} {:<12} | {} {}", r.state, r.name, r.progress * 100.0, r.sizes, r.speed, r.info, r.error);
+            }
+            println!("-- {} | Multilink: {}", s.global, s.multilink);
+        }))
+        .run()
+    });
+    for u in std::env::args().skip(1) {
+        tx.send(Cmd::Add(u)).unwrap();
+    }
+    if std::env::var("TOGGLE").is_ok() {
+        std::thread::sleep(Duration::from_secs(3));
+        println!("MSG: >>> Multilink live einschalten");
+        tx.send(Cmd::Multilink(true)).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(25)));
+    tx.send(Cmd::Quit).unwrap();
+    t.join().unwrap();
+}
