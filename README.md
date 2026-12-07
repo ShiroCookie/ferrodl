@@ -1,5 +1,7 @@
 # FerroDL – Download-Manager für Android (Rust + aria2c)
 
+[![Android APK](https://github.com/ShiroCookie/ferrodl/actions/workflows/android.yml/badge.svg)](https://github.com/ShiroCookie/ferrodl/actions/workflows/android.yml)
+
 Einfacher Download-Manager im Stil von *Download Navi*: komplett in Rust (UI mit
 [Slint](https://slint.dev)), als Download-Engine läuft **aria2c** im Hintergrund und wird
 per JSON-RPC gesteuert.
