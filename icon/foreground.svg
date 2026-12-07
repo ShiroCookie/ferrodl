@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- adaptive-icon foreground: Inhalt in der sicheren Zone (Kreis d=66 um die Mitte) -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- zwei Wege (WLAN + Mobil) laufen zusammen -->
+    <path d="M38 30 C38 42 54 40 54 50" stroke="#ffffff" stroke-opacity="0.85" stroke-width="5"/>
+    <path d="M70 30 C70 42 54 40 54 50" stroke="#ffb74d" stroke-width="5"/>
+    <!-- Pfeil -->
+    <path d="M54 48 V70" stroke="#ffffff" stroke-width="7"/>
+    <path d="M43 60 L54 71 L65 60" stroke="#ffffff" stroke-width="7"/>
+    <!-- Ablage -->
+    <path d="M36 77 H72" stroke="#ffffff" stroke-width="6"/>
+  </g>
+</svg>
