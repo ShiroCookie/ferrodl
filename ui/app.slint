@@ -182,6 +182,7 @@ component DownloadCard inherits Rectangle {
     callback retry();
     callback remove();
     callback share();
+    callback move(int);
 
     property <color> state-color: item.state == "complete" ? Theme.success
         : item.state == "error" ? Theme.danger
@@ -266,6 +267,31 @@ component DownloadCard inherits Rectangle {
             color: Theme.danger;
             wrap: word-wrap;
         }
+        if item.state == "waiting" || item.state == "paused" : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Warteschlange";
+                font-size: 12px;
+                vertical-alignment: center;
+                color: Palette.control-foreground.with-alpha(0.6);
+            }
+            Rectangle { }
+            PillButton {
+                compact: true;
+                text: "Zuerst";
+                clicked => { root.move(0); }
+            }
+            PillButton {
+                compact: true;
+                text: "↑";
+                clicked => { root.move(-1); }
+            }
+            PillButton {
+                compact: true;
+                text: "↓";
+                clicked => { root.move(1); }
+            }
+        }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
@@ -304,12 +330,15 @@ component DownloadCard inherits Rectangle {
 component Header inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
+    // Platz rechts fuer die Knoepfe (HeaderActions liegen darueber)
+    in property <length> actions-width: 100px;
     background: Theme.accent;
     height: layout.preferred-height;
     @children
     layout := HorizontalLayout {
         padding: 12px;
         padding-left: 16px;
+        padding-right: root.actions-width;
         spacing: 8px;
         VerticalLayout {
             alignment: center;
@@ -323,6 +352,7 @@ component Header inherits Rectangle {
             if root.subtitle != "" : Text {
                 text: root.subtitle;
                 font-size: 12px;
+                wrap: word-wrap;
                 color: Theme.on-accent.with-alpha(0.85);
             }
         }
@@ -424,8 +454,26 @@ export component AppWindow inherits Window {
     // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen
     in-out property <int> page: 0;
     in-out property <string> add-text;
+    // Hinzufuegen-Dialog
+    in-out property <string> add-name;
+    in-out property <string> add-dir;
+    in-out property <bool> add-wifi-only;
+    in-out property <bool> add-overwrite;
+    in property <bool> add-single: true;
+    in property <string> add-info;
+    in property <string> add-warning;
+    in property <bool> add-exists;
+    // Tempolimit: Index in limit-labels
+    in-out property <int> set-speed-limit: 0;
+    in property <[string]> limit-labels: ["aus"];
+    // Link aus der Zwischenablage
+    in-out property <string> clip-link;
 
-    callback add-url(string);
+    callback add-download();
+    callback add-text-edited(string);
+    callback check-target();
+    callback rename-free();
+    callback move(string, int);
     callback pause(string);
     callback resume(string);
     callback retry(string);
@@ -437,9 +485,12 @@ export component AppWindow inherits Window {
     callback toggle-multilink(bool);
     callback toggle-avoid-slow(bool);
     callback accent-changed(color);
-    callback save-settings(int, int, string);
+    callback save-settings(int, int, string, int);
 
     property <string> remove-id: "";
+    changed add-text => { root.add-text-edited(root.add-text); }
+    changed add-name => { root.check-target(); }
+    changed add-dir => { root.check-target(); }
     property <[color]> presets: [#2e7d32, #00897b, #00838f, #1565c0, #3949ab, #6a1b9a, #ad1457, #c62828, #e65100, #455a64];
 
     VerticalLayout {
@@ -453,6 +504,7 @@ export component AppWindow inherits Window {
             Header {
                 title: "FerroDL";
                 subtitle: root.global-stat;
+                actions-width: 170px;
                 HeaderActions {
                     VerticalLayout {
                         alignment: center;
@@ -488,6 +540,51 @@ export component AppWindow inherits Window {
                         compact: true;
                         text: "OK";
                         clicked => { root.message = ""; }
+                    }
+                }
+            }
+            if root.clip-link != "" : Rectangle {
+                background: Theme.tonal;
+                height: clip-layout.preferred-height;
+                clip-layout := HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: "Link in der Zwischenablage";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Palette.foreground;
+                        }
+                        Text {
+                            text: root.clip-link;
+                            font-size: 11px;
+                            overflow: elide;
+                            color: Palette.foreground.with-alpha(0.7);
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            compact: true;
+                            kind: "filled";
+                            text: "Hinzufügen";
+                            clicked => {
+                                root.add-text = root.clip-link;
+                                root.clip-link = "";
+                                root.page = 1;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            compact: true;
+                            text: "✕";
+                            clicked => { root.clip-link = ""; }
+                        }
                     }
                 }
             }
@@ -569,6 +666,7 @@ export component AppWindow inherits Window {
                         retry => { root.retry(item.id); }
                         remove => { root.remove-id = item.id; }
                         share => { root.share(item.url); }
+                        move(how) => { root.move(item.id, how); }
                     }
                 }
             }
@@ -588,58 +686,163 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                Text {
-                    text: "Link(s) – mehrere durch Leerzeichen trennen:";
-                    wrap: word-wrap;
-                    color: Palette.foreground;
-                }
-                url-input := TextField {
-                    text <=> root.add-text;
-                    placeholder: "https://…";
-                    accepted(text) => {
-                        if text != "" {
-                            root.add-url(text);
-                            root.add-text = "";
-                            root.page = 0;
+            add-flick := Flickable {
+                vertical-stretch: 1;
+                content-height: add-layout.preferred-height;
+                add-layout := VerticalLayout {
+                    width: add-flick.width;
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Link(s) – mehrere durch Leerzeichen trennen";
+                        wrap: word-wrap;
+                        font-weight: 600;
+                        color: Palette.foreground;
+                    }
+                    url-input := TextField {
+                        text <=> root.add-text;
+                        placeholder: "https://…";
+                        accepted(text) => {
+                            if text != "" {
+                                root.add-download();
+                            }
                         }
                     }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    PillButton {
-                        text: "Einfügen";
-                        kind: "tonal";
-                        clicked => { url-input.paste-replace(); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        PillButton {
+                            text: "Einfügen";
+                            kind: "tonal";
+                            clicked => { url-input.paste-replace(); }
+                        }
+                        PillButton {
+                            text: "Leeren";
+                            kind: "tonal";
+                            clicked => { root.add-text = ""; }
+                        }
+                        Rectangle { }
                     }
-                    PillButton {
-                        text: "Leeren";
-                        kind: "tonal";
-                        clicked => { root.add-text = ""; }
+                    if root.add-info != "" : Text {
+                        text: root.add-info;
+                        wrap: word-wrap;
+                        font-size: 12px;
+                        color: Palette.foreground.with-alpha(0.75);
                     }
-                    Rectangle { }
-                    PillButton {
-                        text: "Download starten";
-                        kind: "filled";
-                        enabled: root.add-text != "";
-                        clicked => {
-                            root.add-url(root.add-text);
-                            root.add-text = "";
-                            root.page = 0;
+                    if root.add-single : VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Dateiname";
+                            font-weight: 600;
+                            color: Palette.foreground;
+                        }
+                        TextField {
+                            text <=> root.add-name;
+                            placeholder: "vom Server";
                         }
                     }
+                    Text {
+                        text: "Ordner";
+                        font-weight: 600;
+                        color: Palette.foreground;
+                    }
+                    TextField {
+                        text <=> root.add-dir;
+                        placeholder: root.set-download-dir;
+                    }
+                    if root.add-exists : Rectangle {
+                        background: Theme.tonal;
+                        border-radius: 12px;
+                        height: exists-layout.preferred-height;
+                        exists-layout := VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Text {
+                                text: root.add-overwrite
+                                    ? "Die vorhandene Datei wird überschrieben."
+                                    : "Eine Datei mit diesem Namen gibt es schon.";
+                                wrap: word-wrap;
+                                font-size: 13px;
+                                color: Palette.foreground;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                PillButton {
+                                    compact: true;
+                                    kind: "tonal";
+                                    text: "Umbenennen";
+                                    clicked => {
+                                        root.add-overwrite = false;
+                                        root.rename-free();
+                                    }
+                                }
+                                PillButton {
+                                    compact: true;
+                                    kind: root.add-overwrite ? "filled" : "outline";
+                                    text: "Überschreiben";
+                                    clicked => { root.add-overwrite = !root.add-overwrite; }
+                                }
+                                PillButton {
+                                    compact: true;
+                                    text: "Überspringen";
+                                    clicked => {
+                                        root.add-text = "";
+                                        root.page = 0;
+                                    }
+                                }
+                                Rectangle { }
+                            }
+                        }
+                    }
+                    if root.add-warning != "" : Text {
+                        text: root.add-warning;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                        color: Theme.danger;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: "Nur über WLAN";
+                                font-weight: 600;
+                                color: Palette.foreground;
+                            }
+                            Text {
+                                text: "Ohne WLAN wird pausiert und automatisch fortgesetzt, sobald WLAN wieder da ist.";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                checked <=> root.add-wifi-only;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        padding-top: 4px;
+                        PillButton {
+                            text: root.add-warning != "" ? "Trotzdem starten" : "Download starten";
+                            kind: "filled";
+                            enabled: root.add-text != "";
+                            clicked => { root.add-download(); }
+                        }
+                    }
+                    Text {
+                        text: "Unterstützt der Server Teil-Downloads (HTTP Range), lädt FerroDL mit bis zu "
+                            + root.set-max-connections + " Verbindungen, sonst mit einer. "
+                            + "Bei Fehlern geht es mit einer Verbindung weiter, bei Netzabbrüchen automatisch, sobald wieder Netz da ist. "
+                            + "Der Fortschritt bleibt dabei erhalten.";
+                        wrap: word-wrap;
+                        font-size: 12px;
+                        color: Palette.foreground.with-alpha(0.65);
+                    }
                 }
-                Text {
-                    text: "Vor dem Start wird geprüft, ob der Server Teil-Downloads (HTTP Range) unterstützt. "
-                        + "Wenn ja, wird mit bis zu " + root.set-max-connections + " Verbindungen geladen, sonst mit einer. "
-                        + "Schlägt ein Multi-Verbindungs-Download fehl, startet FerroDL ihn automatisch mit nur einer Verbindung neu.";
-                    wrap: word-wrap;
-                    font-size: 12px;
-                    color: Palette.foreground.with-alpha(0.65);
-                }
-                Rectangle { vertical-stretch: 1; }
             }
         }
 
@@ -660,6 +863,7 @@ export component AppWindow inherits Window {
             flick := Flickable {
                 vertical-stretch: 1;
                 content-height: settings-layout.preferred-height;
+                property <int> limit-idx: root.set-speed-limit;
                 settings-layout := VerticalLayout {
                     width: flick.width;
                     padding: 16px;
@@ -683,6 +887,37 @@ export component AppWindow inherits Window {
                         minimum: 1;
                         maximum: 10;
                         value: root.set-max-concurrent;
+                    }
+                    Text {
+                        text: "Tempolimit (alle Downloads)";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        PillButton {
+                            compact: true;
+                            kind: "tonal";
+                            text: "−";
+                            enabled: limit-idx > 0;
+                            clicked => { limit-idx -= 1; }
+                        }
+                        Text {
+                            text: root.limit-labels[limit-idx];
+                            min-width: 90px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 15px;
+                            color: Palette.foreground;
+                        }
+                        PillButton {
+                            compact: true;
+                            kind: "tonal";
+                            text: "+";
+                            enabled: limit-idx < root.limit-labels.length - 1;
+                            clicked => { limit-idx += 1; }
+                        }
+                        Rectangle { }
                     }
                     Text {
                         text: "Download-Ordner";
@@ -749,7 +984,7 @@ export component AppWindow inherits Window {
                             text: "Speichern";
                             kind: "filled";
                             clicked => {
-                                root.save-settings(conn.value, conc.value, dir.text);
+                                root.save-settings(conn.value, conc.value, dir.text, limit-idx);
                                 root.page = 0;
                             }
                         }

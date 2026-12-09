@@ -4,10 +4,12 @@
 use crate::aria2::{Aria2, USER_AGENT};
 use crate::multilink::{self, Kind, Multilink};
 use std::sync::Arc;
-use crate::probe::{probe, Probe, RangeSupport};
+use crate::multilink::NetState;
+use crate::probe::{free_name_except, free_space, probe, url_filename, Probe, RangeSupport};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -22,11 +24,56 @@ pub struct Settings {
     pub max_concurrent: u32,
     pub download_dir: PathBuf,
     pub multilink: bool,
+    /// App-Datenordner (Metadaten je Download)
+    pub data_dir: PathBuf,
+    /// Gesamt-Tempolimit in Bytes/s, 0 = unbegrenzt
+    pub speed_limit: u64,
+}
+
+/// Optionen aus dem Hinzufuegen-Dialog
+#[derive(Clone, Debug, Default)]
+pub struct AddOpts {
+    /// Dateiname (nur bei genau einem Link)
+    pub out: Option<String>,
+    /// Zielordner, sonst der Standardordner
+    pub dir: Option<PathBuf>,
+    pub wifi_only: bool,
+    /// vorhandene Datei ueberschreiben statt automatisch umzubenennen
+    pub overwrite: bool,
+    /// Speicherplatz wurde im Dialog schon geprueft/bestaetigt
+    pub space_confirmed: bool,
+}
+
+/// Was die App sich je Download merkt (ueberlebt Neustarts, wandert bei Neustarts zur neuen gid)
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Meta {
+    wifi_only: bool,
+    /// von der App wegen fehlendem WLAN pausiert
+    wifi_paused: bool,
+    /// festgelegter Dateiname (aria2 kennt ihn bei wartenden Downloads noch nicht)
+    name: Option<String>,
+    /// automatische Wiederholungen bisher
+    attempts: u32,
+    /// Fallback auf 1 Verbindung schon passiert
+    fell_back: bool,
+}
+
+/// Fehlercodes, die nach Netzproblem aussehen: Verbindungen nicht reduzieren, sondern spaeter fortsetzen
+/// (2 Timeout, 6 Netzwerkproblem, 19 DNS, 29 Server ueberlastet)
+const NET_CODES: &[&str] = &["2", "6", "19", "29"];
+/// automatische Wiederholungen je Download
+const MAX_RETRIES: u32 = 8;
+
+fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs((10u64 << attempt.min(6)).min(600))
 }
 
 pub enum Cmd {
-    Add(String),
-    Probed { id: u64, url: String, probe: Probe },
+    Add(String, AddOpts),
+    Probed { id: u64, url: String, probe: Probe, opts: AddOpts },
+    /// Reihenfolge in der Warteschlange: -1 hoch, +1 runter, 0 ganz nach vorn
+    Move(String, i32),
     Pause(String),
     Resume(String),
     Retry(String),
@@ -112,6 +159,10 @@ pub struct Manager {
     /// laufende + wartende (nicht pausierte) Downloads beim letzten Abruf
     running: usize,
     service_text: String,
+    meta: HashMap<String, Meta>,
+    /// fehlgeschlagene Downloads, die automatisch fortgesetzt werden: gid -> faellig ab
+    retry: HashMap<String, Instant>,
+    net: NetState,
 }
 
 impl Manager {
@@ -145,11 +196,93 @@ impl Manager {
             service_state: None,
             running: 0,
             service_text: String::new(),
+            meta: HashMap::new(),
+            retry: HashMap::new(),
+            net: NetState { available: true, wifi: true },
         }
+    }
+
+    /// Zielpfade aller noch nicht fertigen Downloads
+    fn busy_paths(&self) -> HashSet<PathBuf> {
+        let keys = json!(["gid", "files"]);
+        let mut out = HashSet::new();
+        for m in ["aria2.tellActive", "aria2.tellWaiting"] {
+            let params = if m == "aria2.tellActive" { vec![keys.clone()] } else { vec![json!(0), json!(1000), keys.clone()] };
+            let Ok(v) = self.aria.call(m, params) else { continue };
+            for d in v.as_array().into_iter().flatten() {
+                let paths: Vec<&str> = d["files"].as_array().into_iter().flatten()
+                    .filter_map(|f| f["path"].as_str().filter(|p| !p.is_empty()))
+                    .collect();
+                if !paths.is_empty() {
+                    out.extend(paths.into_iter().map(PathBuf::from));
+                    continue;
+                }
+                // wartend: Pfad steht noch nicht fest, aber dir + out aus den Optionen
+                let Some(gid) = d["gid"].as_str() else { continue };
+                if let Ok(o) = self.aria.call("aria2.getOption", vec![json!(gid)]) {
+                    if let (Some(dir), Some(name)) = (o["dir"].as_str(), o["out"].as_str()) {
+                        out.insert(Path::new(dir).join(name));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Download ist weg: alles vergessen, was die App dazu weiss
+    fn drop_gid(&mut self, gid: &str) {
+        self.info.remove(gid);
+        self.retry.remove(gid);
+        self.ml.set_wifi_only(gid, false);
+        if self.meta.remove(gid).is_some() {
+            self.save_meta();
+        }
+    }
+
+    fn meta_path(&self) -> PathBuf {
+        self.settings.data_dir.join("downloads.json")
+    }
+
+    fn save_meta(&self) {
+        if let Ok(d) = serde_json::to_vec(&self.meta) {
+            let _ = std::fs::write(self.meta_path(), d);
+        }
+    }
+
+    fn meta_mut(&mut self, gid: &str) -> &mut Meta {
+        self.meta.entry(gid.to_string()).or_default()
+    }
+
+    /// Globale aria2-Optionen aus den Einstellungen
+    fn apply_global(&self) -> Result<(), String> {
+        let limit = if self.settings.speed_limit == 0 { "0".to_string() } else { self.settings.speed_limit.to_string() };
+        self.aria.call(
+            "aria2.changeGlobalOption",
+            vec![json!({
+                "max-concurrent-downloads": self.settings.max_concurrent.to_string(),
+                "dir": self.settings.download_dir.display().to_string(),
+                "max-overall-download-limit": limit,
+            })],
+        )?;
+        Ok(())
     }
 
     pub fn run(mut self) {
         self.ml.set_enabled(self.settings.multilink);
+        self.meta = std::fs::read(self.meta_path())
+            .ok()
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or_default();
+        for (gid, m) in &self.meta {
+            if m.wifi_only {
+                self.ml.set_wifi_only(gid, true);
+            }
+        }
+        if let Err(e) = self.apply_global() {
+            self.pending_msg = Some(e);
+        }
+        self.ml.refresh();
+        self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
         let mut last = Instant::now() - tick;
         loop {
@@ -201,21 +334,34 @@ impl Manager {
 
     fn handle(&mut self, cmd: Cmd) -> Result<(), String> {
         match cmd {
-            Cmd::Add(text) => {
+            Cmd::Add(text, opts) => {
                 for url in text.split_whitespace() {
                     let url = url.to_string();
                     self.next_probe += 1;
                     let id = self.next_probe;
                     self.probing.push((id, url.clone()));
                     let tx = self.tx.clone();
+                    let opts = opts.clone();
                     std::thread::spawn(move || {
                         let probe = probe(&url, USER_AGENT);
-                        let _ = tx.send(Cmd::Probed { id, url, probe });
+                        let _ = tx.send(Cmd::Probed { id, url, probe, opts });
                     });
                 }
             }
-            Cmd::Probed { id, url, probe } => {
+            Cmd::Probed { id, url, probe, opts } => {
                 self.probing.retain(|(i, _)| *i != id);
+                // Speicherplatz (im Dialog schon bestaetigt -> nicht nochmal blockieren)
+                let dir = opts.dir.clone().unwrap_or_else(|| self.settings.download_dir.clone());
+                if let (false, Some(size), Some(free)) = (opts.space_confirmed, probe.size, free_space(&dir)) {
+                    if size > free {
+                        return Err(format!(
+                            "Nicht genug Speicher für {}: benötigt {}, frei {}",
+                            opts.out.clone().or(probe.filename.clone()).unwrap_or_else(|| url_name(&url)),
+                            human(size),
+                            human(free)
+                        ));
+                    }
+                }
                 let max = self.settings.max_connections.clamp(1, 16);
                 let (conns, info) = match &probe.ranges {
                     RangeSupport::Yes => (max, format!("Range ✓ – {max} Verbindung(en)")),
@@ -225,17 +371,55 @@ impl Manager {
                         format!("Range-Prüfung nicht möglich ({why}) – {max} Verbindung(en), Fallback aktiv"),
                     ),
                 };
-                let gid = self.add_uri(&url, conns, None)?;
+                // Zielnamen selbst festlegen: aria2 benennt nur gegen vorhandene Dateien um, zwei
+                // gleichzeitig gestartete Downloads mit gleichem Namen landeten sonst in derselben Datei.
+                let mut opts = opts;
+                let name = opts.out.clone().or(probe.filename.clone()).or_else(|| url_filename(&url));
+                if let Some(name) = name {
+                    let busy = self.busy_paths();
+                    let taken = |p: &Path| busy.contains(p);
+                    let target = dir.join(&name);
+                    // vorhandene Teildatei (.aria2): dort fortsetzen
+                    let partial = dir.join(format!("{name}.aria2")).exists();
+                    let free = if taken(&target) || (target.exists() && !partial && !opts.overwrite) {
+                        free_name_except(&dir, &name, taken)
+                    } else {
+                        name
+                    };
+                    opts.out = Some(free);
+                }
+                let meta = Meta { wifi_only: opts.wifi_only, name: opts.out.clone(), ..Default::default() };
+                let gid = self.add_uri(&url, conns, &opts, meta)?;
                 self.info.insert(gid, info);
             }
             Cmd::Pause(gid) => {
                 self.aria.call("aria2.pause", vec![json!(gid)])?;
+                // vom Nutzer pausiert: nicht automatisch wieder starten
+                if let Some(m) = self.meta.get_mut(&gid).filter(|m| m.wifi_paused) {
+                    m.wifi_paused = false;
+                    self.save_meta();
+                }
             }
             Cmd::Resume(gid) => {
+                if self.meta.get(&gid).is_some_and(|m| m.wifi_only) && !self.net.wifi {
+                    self.meta_mut(&gid).wifi_paused = true;
+                    self.save_meta();
+                    return Err("Kein WLAN – dieser Download startet automatisch, sobald WLAN da ist.".into());
+                }
                 self.aria.call("aria2.unpause", vec![json!(gid)])?;
+                if let Some(m) = self.meta.get_mut(&gid).filter(|m| m.wifi_paused) {
+                    m.wifi_paused = false;
+                    self.save_meta();
+                }
+            }
+            Cmd::Move(gid, how) => {
+                let (pos, mode) = if how == 0 { (0, "POS_SET") } else { (how, "POS_CUR") };
+                self.aria.call("aria2.changePosition", vec![json!(gid), json!(pos), json!(mode)])?;
             }
             Cmd::PauseAll => {
                 self.aria.call("aria2.pauseAll", vec![])?;
+                self.meta.values_mut().for_each(|m| m.wifi_paused = false);
+                self.save_meta();
             }
             Cmd::ResumeAll => {
                 self.aria.call("aria2.unpauseAll", vec![])?;
@@ -243,7 +427,10 @@ impl Manager {
             Cmd::Retry(gid) => {
                 let st = self.aria.call("aria2.tellStatus", vec![json!(gid), json!(KEYS)])?;
                 let conns = self.connections_of(&gid);
+                self.retry.remove(&gid);
                 let new = self.readd(&st, conns)?;
+                self.meta_mut(&new).attempts = 0;
+                self.save_meta();
                 let old_info = self.info.remove(&gid).unwrap_or_default();
                 self.info.insert(new, if old_info.is_empty() { "Erneut gestartet".into() } else { old_info });
             }
@@ -264,7 +451,7 @@ impl Manager {
                         if delete {
                             delete_files(&st);
                         }
-                        self.info.remove(&gid);
+                        self.drop_gid(&gid);
                     }
                 }
             }
@@ -274,7 +461,7 @@ impl Manager {
                     if s["status"] == "complete" {
                         if let Some(g) = s["gid"].as_str() {
                             let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(g)]);
-                            self.info.remove(g);
+                            self.drop_gid(g);
                         }
                     }
                 }
@@ -282,14 +469,8 @@ impl Manager {
             Cmd::Settings(s) => {
                 std::fs::create_dir_all(&s.download_dir)
                     .map_err(|e| format!("Ordner {} nicht nutzbar: {e}", s.download_dir.display()))?;
-                self.aria.call(
-                    "aria2.changeGlobalOption",
-                    vec![json!({
-                        "max-concurrent-downloads": s.max_concurrent.to_string(),
-                        "dir": s.download_dir.display().to_string(),
-                    })],
-                )?;
                 self.settings = s;
+                self.apply_global()?;
             }
             Cmd::Multilink(on) => {
                 self.settings.multilink = on;
@@ -313,14 +494,20 @@ impl Manager {
         Ok(())
     }
 
-    fn add_uri(&self, url: &str, conns: u32, out: Option<&str>) -> Result<String, String> {
+    fn add_uri(&mut self, url: &str, conns: u32, add: &AddOpts, meta: Meta) -> Result<String, String> {
+        let dir = add.dir.clone().unwrap_or_else(|| self.settings.download_dir.clone());
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Ordner {} nicht nutzbar: {e}", dir.display()))?;
         let mut opts = json!({
-            "dir": self.settings.download_dir.display().to_string(),
+            "dir": dir.display().to_string(),
             "split": conns.to_string(),
             "max-connection-per-server": conns.to_string(),
         });
+        if add.overwrite {
+            opts["allow-overwrite"] = json!("true");
+            opts["auto-file-renaming"] = json!("false");
+        }
         // Nur Downloads mit mehreren Verbindungen laufen ueber den Multilink-Proxy
-        if let (true, Some(proxy)) = (conns > 1, self.ml.proxy_url()) {
+        if let (true, Some(proxy)) = (conns > 1 || meta.wifi_only, self.ml.proxy_url()) {
             opts["all-proxy"] = json!(proxy);
             opts["proxy-method"] = json!("tunnel");
             // eigene gid, die aria2 als Proxy-Benutzer mitschickt -> Bytes je Download und Netz
@@ -329,11 +516,15 @@ impl Manager {
             opts["all-proxy-user"] = json!(gid);
             opts["all-proxy-passwd"] = json!("ferrodl");
         }
-        if let Some(o) = out.filter(|o| !o.is_empty()) {
+        if let Some(o) = add.out.as_deref().filter(|o| !o.is_empty()) {
             opts["out"] = json!(o);
         }
         let gid = self.aria.call("aria2.addUri", vec![json!([url]), opts])?;
-        gid.as_str().map(str::to_owned).ok_or_else(|| "addUri: keine gid".into())
+        let gid = gid.as_str().map(str::to_owned).ok_or("addUri: keine gid")?;
+        self.ml.set_wifi_only(&gid, meta.wifi_only);
+        self.meta.insert(gid.clone(), meta);
+        self.save_meta();
+        Ok(gid)
     }
 
     fn connections_of(&self, gid: &str) -> u32 {
@@ -344,7 +535,8 @@ impl Manager {
             .unwrap_or(1)
     }
 
-    /// Entfernt einen gestoppten Download (inkl. Teildatei) und legt ihn mit `conns` Verbindungen neu an.
+    /// Legt einen gestoppten Download mit `conns` Verbindungen neu an. Teildatei und
+    /// .aria2-Steuerdatei bleiben liegen: aria2 setzt dort fort, wo er war.
     fn readd(&mut self, st: &Value, conns: u32) -> Result<String, String> {
         let gid = st["gid"].as_str().unwrap_or_default().to_string();
         let file = &st["files"][0];
@@ -368,12 +560,17 @@ impl Manager {
             }
         }
         let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(gid)]);
-        delete_files(st);
-        self.add_uri(&url, conns, out.as_deref())
+        let dir = st["dir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from);
+        let meta = self.meta.remove(&gid).unwrap_or_default();
+        self.ml.set_wifi_only(&gid, false);
+        let add = AddOpts { out, dir, ..Default::default() };
+        self.add_uri(&url, conns, &add, meta)
     }
 
-    /// Kern der Fallback-Logik: Fehlerhafte Downloads mit >1 Verbindung werden einmalig
-    /// mit genau einer Verbindung neu gestartet.
+    /// Fehlerbehandlung:
+    /// - Netzfehler -> spaeter automatisch fortsetzen (Backoff, wartet auf Netz/WLAN)
+    /// - sonstiger Fehler mit >1 Verbindung -> einmalig Fallback auf 1 Verbindung
+    /// - danach -> ebenfalls automatisch wiederholen, bis MAX_RETRIES
     fn check_fallback(&mut self, st: &Value) {
         let gid = st["gid"].as_str().unwrap_or_default().to_string();
         if self.handled_errors.contains(&gid) {
@@ -384,19 +581,92 @@ impl Manager {
         if NO_FALLBACK_CODES.contains(&code) || st.get("bittorrent").is_some() {
             return;
         }
-        if self.connections_of(&gid) <= 1 {
+        // Netzstatus frisch holen: der Fehler kommt oft vor der naechsten Routine-Abfrage
+        self.ml.refresh();
+        self.net = self.ml.net_state();
+        // "1 / No URI available" ohne Netz ist auch ein Netzproblem
+        let net_error = NET_CODES.contains(&code) || !self.net.available;
+        let meta = self.meta.get(&gid).cloned().unwrap_or_default();
+        if !net_error && !meta.fell_back && self.connections_of(&gid) > 1 {
+            let reason = st["errorMessage"].as_str().unwrap_or("").to_string();
+            match self.readd(st, 1) {
+                Ok(new) => {
+                    self.meta_mut(&new).fell_back = true;
+                    self.save_meta();
+                    self.info.remove(&gid);
+                    self.info.insert(
+                        new,
+                        format!("Fallback: weiter mit 1 Verbindung (Fehler {code}: {reason})"),
+                    );
+                }
+                Err(e) => self.pending_msg = Some(format!("Fallback fehlgeschlagen: {e}")),
+            }
             return;
         }
-        let reason = st["errorMessage"].as_str().unwrap_or("").to_string();
-        match self.readd(st, 1) {
-            Ok(new) => {
-                self.info.remove(&gid);
-                self.info.insert(
-                    new,
-                    format!("Fallback: neu gestartet mit 1 Verbindung (Fehler {code}: {reason})"),
-                );
+        if meta.attempts < MAX_RETRIES {
+            self.retry.insert(gid, Instant::now() + backoff(meta.attempts));
+        }
+    }
+
+    /// Faellige automatische Wiederholungen ausfuehren (nur mit Netz bzw. WLAN)
+    fn run_retries(&mut self) -> bool {
+        let now = Instant::now();
+        let due: Vec<String> = self.retry.iter().filter(|(_, t)| **t <= now).map(|(g, _)| g.clone()).collect();
+        let mut changed = false;
+        for gid in due {
+            let meta = self.meta.get(&gid).cloned().unwrap_or_default();
+            if !self.net.available || (meta.wifi_only && !self.net.wifi) {
+                continue; // wartet auf Netz
             }
-            Err(e) => self.pending_msg = Some(format!("Fallback fehlgeschlagen: {e}")),
+            self.retry.remove(&gid);
+            let Ok(st) = self.aria.call("aria2.tellStatus", vec![json!(gid), json!(KEYS)]) else { continue };
+            if st["status"] != "error" {
+                continue;
+            }
+            let conns = self.connections_of(&gid);
+            match self.readd(&st, conns) {
+                Ok(new) => {
+                    let n = meta.attempts + 1;
+                    self.meta_mut(&new).attempts = n;
+                    self.save_meta();
+                    let old = self.info.remove(&gid).unwrap_or_default();
+                    let base = old.split(" · Automatisch fortgesetzt").next().unwrap_or("").to_string();
+                    let sep = if base.is_empty() { "" } else { " · " };
+                    self.info.insert(new, format!("{base}{sep}Automatisch fortgesetzt (Versuch {n}/{MAX_RETRIES})"));
+                    changed = true;
+                }
+                Err(e) => self.pending_msg = Some(format!("Fortsetzen fehlgeschlagen: {e}")),
+            }
+        }
+        changed
+    }
+
+    /// "Nur WLAN": ohne WLAN pausieren, mit WLAN wieder starten
+    fn apply_wifi_only(&mut self, active: &Value, waiting: &Value) {
+        let mut dirty = false;
+        let list: Vec<(String, String)> = active.as_array().into_iter().flatten()
+            .chain(waiting.as_array().into_iter().flatten())
+            .filter_map(|v| Some((v["gid"].as_str()?.to_string(), v["status"].as_str()?.to_string())))
+            .collect();
+        for (gid, status) in list {
+            let Some(m) = self.meta.get(&gid).cloned() else { continue };
+            if !m.wifi_only {
+                continue;
+            }
+            if !self.net.wifi && (status == "active" || status == "waiting") {
+                if self.aria.call("aria2.pause", vec![json!(gid)]).is_ok() {
+                    self.meta_mut(&gid).wifi_paused = true;
+                    dirty = true;
+                }
+            } else if self.net.wifi && m.wifi_paused && status == "paused"
+                && self.aria.call("aria2.unpause", vec![json!(gid)]).is_ok()
+            {
+                self.meta_mut(&gid).wifi_paused = false;
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.save_meta();
         }
     }
 
@@ -452,11 +722,23 @@ impl Manager {
                 if delete {
                     delete_files(st);
                 }
-                self.info.remove(&gid);
+                self.drop_gid(&gid);
                 changed = true;
             } else if st["status"] == "error" && !self.handled_errors.contains(&gid) {
                 self.check_fallback(st);
                 changed = true;
+            }
+        }
+        // Metadaten zu Downloads, die aria2 nicht mehr kennt, wegraeumen
+        if self.ticks % 20 == 1 {
+            let known: HashSet<String> = active.as_array().into_iter().flatten()
+                .chain(waiting.as_array().into_iter().flatten())
+                .chain(stopped.iter())
+                .filter_map(|v| v["gid"].as_str().map(str::to_owned))
+                .collect();
+            let stale: Vec<String> = self.meta.keys().filter(|g| !known.contains(*g)).cloned().collect();
+            for g in stale {
+                self.drop_gid(&g);
             }
         }
         // Entfernte pausierte/wartende Downloads hinterlassen in aria2 kein Ergebnis, sie
@@ -473,7 +755,7 @@ impl Manager {
                     if delete {
                         delete_files(&st);
                     }
-                    self.info.remove(&gid);
+                    self.drop_gid(&gid);
                 }
             }
         }
@@ -490,8 +772,14 @@ impl Manager {
             }
         }
         self.ticks += 1;
-        if self.ml.enabled() && self.ticks.is_multiple_of(5) {
+        if self.ticks.is_multiple_of(4) {
+            // Netzstatus (~3 s): fuer Multilink, "Nur WLAN" und automatisches Fortsetzen
             self.ml.refresh();
+            self.net = self.ml.net_state();
+        }
+        self.apply_wifi_only(&active, &waiting);
+        if self.run_retries() {
+            return self.publish();
         }
         // Langsames Netz erkannt oder Sperre abgelaufen -> neu verteilen
         if self.ml.evaluate() {
@@ -524,12 +812,19 @@ impl Manager {
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
             Ok(g) => {
                 let speed = num(&g["downloadSpeed"]);
-                format!(
+                let mut t = format!(
                     "↓ {}/s · {} aktiv · {} wartend",
                     human(speed),
                     g["numActive"].as_str().unwrap_or("0"),
                     g["numWaiting"].as_str().unwrap_or("0")
-                )
+                );
+                if self.settings.speed_limit > 0 {
+                    t.push_str(&format!(" · Limit {}/s", human(self.settings.speed_limit)));
+                }
+                if !self.net.available {
+                    t.push_str(" · kein Netz");
+                }
+                t
             }
             Err(_) => String::new(),
         };
@@ -540,7 +835,10 @@ impl Manager {
                 .flatten()
                 .filter(|v| v["status"] == "waiting")
                 .count()
-            + self.probing.len();
+            + self.probing.len()
+            // wartet auf WLAN oder automatische Wiederholung: Dienst am Leben halten
+            + self.meta.values().filter(|m| m.wifi_paused).count()
+            + self.retry.len();
         self.service_text = global.clone();
         self.report_service(false);
         let multilink = self.multilink_status();
@@ -641,6 +939,8 @@ impl Manager {
             bt.to_string()
         } else if !path.is_empty() {
             std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        } else if let Some(n) = self.meta.get(&gid).and_then(|m| m.name.clone()) {
+            n
         } else {
             url_name(v["files"][0]["uris"][0]["uri"].as_str().unwrap_or("?"))
         };
@@ -662,7 +962,25 @@ impl Manager {
         } else {
             (String::new(), String::new())
         };
+        let meta = self.meta.get(&gid).cloned().unwrap_or_default();
+        let mut state_text = state_text;
+        if status == "paused" && meta.wifi_paused {
+            state_text = "Wartet auf WLAN".into();
+        }
+        if let Some(due) = self.retry.get(&gid) {
+            state_text = if !self.net.available {
+                "Wartet auf Netz".into()
+            } else if meta.wifi_only && !self.net.wifi {
+                "Wartet auf WLAN".into()
+            } else {
+                let s = due.saturating_duration_since(Instant::now()).as_secs();
+                format!("Neuer Versuch in {s} s")
+            };
+        }
         let mut info = self.info.get(&gid).cloned().unwrap_or_default();
+        if meta.wifi_only {
+            info = if info.is_empty() { "Nur WLAN".into() } else { format!("Nur WLAN · {info}") };
+        }
         if status == "active" {
             if !info.is_empty() {
                 info.push_str(" · ");

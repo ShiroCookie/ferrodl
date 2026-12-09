@@ -13,10 +13,27 @@ per JSON-RPC gesteuert.
   - `206 Partial Content` → Download mit bis zu *N* Verbindungen (einstellbar, 1–16)
   - `200 OK` (Range ignoriert) → 1 Verbindung
   - Prüfung nicht möglich (FTP, Fehler, Timeout) → *N* Verbindungen, abgesichert durch den Fallback
-- **Fallback:** Bricht ein Download mit mehreren Verbindungen mit einem Fehler ab, löscht
-  FerroDL die Teildatei und startet ihn **einmalig mit genau einer Verbindung** neu.
+- **Fallback:** Bricht ein Download mit mehreren Verbindungen mit einem Fehler ab, macht
+  FerroDL **einmalig mit genau einer Verbindung** weiter, der bisherige Fortschritt bleibt erhalten.
   Bei Fehlern, die das nicht beheben würde (404, Speicher voll, Auth, Dateifehler), passiert das nicht.
   (aria2 fängt viele Probleme schon selbst ab, der Fallback greift, wenn aria2 aufgibt.)
+- **Automatisch fortsetzen:** Bricht ein Download wegen Netzproblemen ab (Timeout, kein Netz,
+  DNS, Server überlastet), wartet FerroDL aufs Netz und setzt ihn dann fort, ohne die Verbindungen
+  zu reduzieren. Sonstige Fehler werden mit wachsender Pause (10 s … 10 min) bis zu 8-mal wiederholt.
+  Die Karte zeigt „Wartet auf Netz“ bzw. „Neuer Versuch in … s“.
+- **Nur WLAN** (pro Download, im Hinzufügen-Dialog): Ohne WLAN wird pausiert („Wartet auf WLAN“),
+  mit WLAN geht es automatisch weiter. Solche Downloads laufen immer über das WLAN.
+- **Hinzufügen-Dialog:** prüft den Link schon beim Eingeben und zeigt Größe, Range-Unterstützung und
+  freien Speicher. Schlägt den Dateinamen vom Server vor (`Content-Disposition`, sonst aus der URL),
+  Name und Ordner lassen sich ändern. Gibt es die Datei schon: *Umbenennen* („datei (1).iso“),
+  *Überschreiben* oder *Überspringen*; eine vorhandene Teildatei wird fortgesetzt.
+  Zwei gleichzeitig gestartete Downloads mit gleichem Namen bekommen getrennte Dateien.
+- **Speicherplatz:** Reicht der freie Speicher nicht, warnt der Dialog („Trotzdem starten“);
+  ohne Dialog (z. B. mehrere Links) startet der Download dann nicht.
+- **Tempolimit** für alle Downloads zusammen (256 KB/s … 100 MB/s), in den Einstellungen.
+- **Warteschlange sortieren:** Wartende/pausierte Downloads mit *Zuerst*, ↑ und ↓ verschieben.
+- **Zwischenablage:** Liegt beim Öffnen der App ein neuer Link in der Zwischenablage, bietet ein Banner
+  an, ihn hinzuzufügen. Jeder Clip wird nur einmal gelesen (spart den Android-Hinweis „eingefügt“).
 - **Multilink (WLAN + Mobilfunk gleichzeitig)**, live umschaltbar: Downloads mit mehreren
   Verbindungen laufen über einen kleinen lokalen Tunnel-Proxy in FerroDL. Er verteilt jede neue
   Verbindung reihum auf alle Netze mit Internet und bindet den Socket dafür per
@@ -92,10 +109,8 @@ Headless-Test der Logik: `cargo run --example headless -- <url> ...`
 
 ## Grenzen
 
-- Kein Foreground-Service: Downloads laufen weiter, solange Android den App-Prozess leben lässt.
-  Wird er beendet, stoppt aria2 (`--stop-with-process`), und die Downloads werden beim nächsten
-  Start aus der Session fortgesetzt (getestet: harter Abbruch mitten im Download → wird fortgesetzt).
-  Ein Foreground-Service wäre mit der vorhandenen Java-Hülle der nächste Schritt.
+- Wird der App-Prozess trotz Hintergrund-Dienst beendet, werden die Downloads beim nächsten Start
+  aus der Session fortgesetzt (getestet: harter Abbruch mitten im Download → wird fortgesetzt).
 - Multilink verteilt Verbindungen reihum auf alle nicht gemiedenen Netze.
   Mobilfunk-Traffic kostet Datenvolumen.
 - Nur arm64 (praktisch alle aktuellen Geräte).

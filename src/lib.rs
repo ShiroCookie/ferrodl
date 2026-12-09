@@ -6,10 +6,11 @@ mod android_share;
 #[cfg(all(target_os = "android", ndk_hash_memory_shim))]
 mod ndk_shim;
 pub mod probe;
+mod add_dialog;
 
 use manager::{Cmd, Manager, Settings, Snapshot};
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -37,6 +38,15 @@ struct Config {
     avoid_slow: bool,
     /// Grundfarbe als #rrggbb
     accent: String,
+    /// Tempolimit in Bytes/s, 0 = aus
+    speed_limit: u64,
+}
+
+/// Stufen fuers Tempolimit (Bytes/s), 0 = aus
+const LIMITS: [u64; 10] = [0, 256 << 10, 512 << 10, 1 << 20, 2 << 20, 5 << 20, 10 << 20, 20 << 20, 50 << 20, 100 << 20];
+
+fn limit_label(b: u64) -> String {
+    if b == 0 { "aus".into() } else if b < 1 << 20 { format!("{} KB/s", b >> 10) } else { format!("{} MB/s", b >> 20) }
 }
 
 impl Default for Config {
@@ -45,6 +55,7 @@ impl Default for Config {
             multilink: false,
             avoid_slow: true,
             accent: "#2e7d32".into(),
+            speed_limit: 0,
         }
     }
 }
@@ -127,7 +138,13 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         max_concurrent: cfg.max_concurrent,
         download_dir: PathBuf::from(&cfg.download_dir),
         multilink: cfg.multilink,
+        data_dir: p.data_dir.clone(),
+        speed_limit: cfg.speed_limit,
     };
+    ui.set_limit_labels(ModelRc::new(VecModel::from(
+        LIMITS.iter().map(|b| SharedString::from(limit_label(*b))).collect::<Vec<_>>(),
+    )));
+    ui.set_set_speed_limit(LIMITS.iter().position(|b| *b == cfg.speed_limit).unwrap_or(0) as i32);
     ui.set_multilink_enabled(cfg.multilink);
     ui.set_set_avoid_slow(cfg.avoid_slow);
     multilink::global().set_avoid_slow(cfg.avoid_slow);
@@ -196,7 +213,8 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             let _ = tx.send(c);
         }
     };
-    ui.on_add_url({ let s = send.clone(); move |u| s(Cmd::Add(u.to_string())) });
+    add_dialog::wire(&ui, send.clone(), PathBuf::from(&cfg.download_dir));
+    ui.on_move({ let s = send.clone(); move |g, how| s(Cmd::Move(g.to_string(), how)) });
     ui.on_pause({ let s = send.clone(); move |g| s(Cmd::Pause(g.to_string())) });
     ui.on_resume({ let s = send.clone(); move |g| s(Cmd::Resume(g.to_string())) });
     ui.on_retry({ let s = send.clone(); move |g| s(Cmd::Retry(g.to_string())) });
@@ -249,6 +267,14 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                 ui.set_add_text(extract_links(&text).into());
                 ui.set_page(1);
             }
+            // neuer Link in der Zwischenablage -> Banner (nur wenn man gerade die Liste sieht)
+            #[cfg(target_os = "android")]
+            if let (Some(text), Some(ui)) = (android_share::take_new_clip(), weak.upgrade()) {
+                let links = extract_links(&text);
+                if !links.is_empty() && ui.get_page() == 0 && !known_url(&ui, &links) {
+                    ui.set_clip_link(links.into());
+                }
+            }
             #[cfg(not(target_os = "android"))]
             let _ = &weak;
         });
@@ -267,22 +293,28 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         let s = send.clone();
         let weak = ui.as_weak();
         let cfg_path = cfg_path.clone();
-        move |conn, conc, dir| {
+        let data_dir = p.data_dir.clone();
+        move |conn, conc, dir, limit| {
             let mut cfg = load_config(&cfg_path);
             cfg.max_connections = conn.clamp(1, 16) as u32;
             cfg.max_concurrent = conc.clamp(1, 10) as u32;
             cfg.download_dir = dir.trim().to_string();
+            cfg.speed_limit = LIMITS[(limit.max(0) as usize).min(LIMITS.len() - 1)];
             save_config(&cfg_path, &cfg);
             if let Some(ui) = weak.upgrade() {
                 ui.set_set_max_connections(cfg.max_connections as i32);
                 ui.set_set_max_concurrent(cfg.max_concurrent as i32);
                 ui.set_set_download_dir(cfg.download_dir.clone().into());
+                ui.set_set_speed_limit(LIMITS.iter().position(|b| *b == cfg.speed_limit).unwrap_or(0) as i32);
+                add_dialog::set_default_dir(PathBuf::from(&cfg.download_dir));
             }
             s(Cmd::Settings(Settings {
                 max_connections: cfg.max_connections,
                 max_concurrent: cfg.max_concurrent,
                 download_dir: PathBuf::from(cfg.download_dir),
                 multilink: cfg.multilink,
+                data_dir: data_dir.clone(),
+                speed_limit: cfg.speed_limit,
             }))
         }
     });
@@ -295,6 +327,13 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     Ok(())
+}
+
+/// Link ist schon in der Liste? Dann kein Zwischenablage-Banner.
+#[cfg(target_os = "android")]
+fn known_url(ui: &AppWindow, links: &str) -> bool {
+    let rows = ui.get_downloads();
+    links.split_whitespace().all(|l| rows.iter().any(|r| r.url == l))
 }
 
 fn parse_hex_color(s: &str) -> Option<slint::Color> {

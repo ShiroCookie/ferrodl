@@ -1,6 +1,9 @@
 package dev.ferrodl.app;
 
 import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -16,6 +19,10 @@ public class MainActivity extends NativeActivity {
     private static volatile Context appContext;
     /** Sichtbare Activity (fuer das Teilen-Menue), null wenn keine existiert. */
     private static volatile MainActivity current;
+    /** Neuer Link aus der Zwischenablage, noch nicht abgeholt. */
+    private static String clip;
+    /** Zeitstempel des zuletzt gelesenen Clips: jeden Clip nur einmal lesen. */
+    private static long lastClipTime = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -36,6 +43,48 @@ public class MainActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         current = this;
+    }
+
+    /**
+     * Android liest die Zwischenablage nur fuer die App im Vordergrund mit Fokus.
+     * Gelesen wird nur ein neuer Clip mit Text: die Beschreibung (Typ, Zeitstempel)
+     * loest noch keinen "eingefuegt"-Hinweis von Android 12+ aus.
+     */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || Build.VERSION.SDK_INT < 26) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipDescription d = cm.getPrimaryClipDescription();
+            if (d == null) return;
+            long t = d.getTimestamp();
+            if (t == lastClipTime) return;
+            boolean first = lastClipTime == -1;
+            lastClipTime = t;
+            // Was schon beim App-Start in der Zwischenablage lag, nur wenn es frisch ist (< 2 min)
+            if (first && System.currentTimeMillis() - t > 120000) return;
+            if (!d.hasMimeType("text/*")) return;
+            ClipData data = cm.getPrimaryClip();
+            if (data == null || data.getItemCount() == 0) return;
+            CharSequence text = data.getItemAt(0).coerceToText(this);
+            if (text == null) return;
+            String s = text.toString();
+            if (!s.contains("http://") && !s.contains("https://") && !s.contains("ftp://")) return;
+            synchronized (MainActivity.class) {
+                clip = s;
+            }
+        } catch (Exception e) {
+            // Zwischenablage nicht lesbar: dann eben kein Hinweis
+        }
+    }
+
+    /** Wird aus Rust abgefragt; liefert einen neuen Link aus der Zwischenablage genau einmal. */
+    public static synchronized String takeNewClip() {
+        String s = clip;
+        clip = null;
+        return s;
     }
 
     @Override

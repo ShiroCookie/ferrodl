@@ -66,6 +66,8 @@ pub struct Multilink {
     eval: Mutex<Eval>,
     /// empfangene Bytes je Download (gid aus dem Proxy-Benutzernamen) und Kind
     per_dl: Mutex<HashMap<String, Arc<[AtomicU64; 4]>>>,
+    /// Downloads (gid), die nur ueber WLAN laufen duerfen
+    wifi_only: Mutex<std::collections::HashSet<String>>,
     pub proxy_ok: bool,
     #[cfg(target_os = "android")]
     cell_request: Mutex<Option<jni::objects::GlobalRef>>,
@@ -87,6 +89,7 @@ pub fn global() -> Arc<Multilink> {
                 avoid_slow: AtomicBool::new(true),
                 eval: Mutex::new(Eval::new()),
                 per_dl: Mutex::new(HashMap::new()),
+                wifi_only: Mutex::new(Default::default()),
                 proxy_ok: listener.is_ok(),
                 #[cfg(target_os = "android")]
                 cell_request: Mutex::new(None),
@@ -221,7 +224,33 @@ impl Multilink {
         std::array::from_fn(|i| self.rx_bytes[i].load(Ordering::Relaxed))
     }
 
-    fn pick(&self) -> Option<NetPath> {
+    pub fn set_wifi_only(&self, gid: &str, on: bool) {
+        let mut w = self.wifi_only.lock().unwrap();
+        if on {
+            w.insert(gid.to_string());
+        } else {
+            w.remove(gid);
+        }
+    }
+
+    /// Aktueller Netzstatus (nach `refresh`)
+    pub fn net_state(&self) -> NetState {
+        let paths = self.paths.lock().unwrap();
+        if paths.is_empty() && !net_simulated() {
+            // Desktop ohne Netz-Simulation: kein Wissen ueber Netze -> als vorhanden annehmen
+            return NetState { available: true, wifi: true };
+        }
+        NetState {
+            available: !paths.is_empty(),
+            wifi: paths.iter().any(|p| p.kind == Kind::Wifi),
+        }
+    }
+
+    fn pick(&self, tag: Option<&str>) -> Option<NetPath> {
+        // "Nur WLAN": fest ans WLAN binden, unabhaengig vom Multilink-Schalter
+        if tag.is_some_and(|t| self.wifi_only.lock().unwrap().contains(t)) {
+            return self.paths.lock().unwrap().iter().find(|p| p.kind == Kind::Wifi).cloned();
+        }
         if !self.enabled() {
             return None;
         }
@@ -269,7 +298,7 @@ impl Multilink {
         };
         let target = target.to_string();
 
-        let path = self.pick();
+        let path = self.pick(tag.as_deref());
         let mut kind = Kind::Default;
         let upstream = match &path {
             Some(p) => match connect_via(&target, &p.route) {
@@ -435,9 +464,28 @@ impl Eval {
 
 // ------------------------------------------------------------------ Netze finden
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetState {
+    /// irgendein Netz mit Internet
+    pub available: bool,
+    pub wifi: bool,
+}
+
+#[cfg(target_os = "android")]
+fn net_simulated() -> bool {
+    true // Android kennt die echten Netze
+}
+
+#[cfg(not(target_os = "android"))]
+fn net_simulated() -> bool {
+    std::env::var_os("FERRODL_BIND_ADDRS").is_some() || std::env::var_os("FERRODL_FAKE_NET_FILE").is_some()
+}
+
 #[cfg(not(target_os = "android"))]
 fn discover() -> Vec<NetPath> {
     // Desktop: optional mehrere Quelladressen, z.B. FERRODL_BIND_ADDRS=192.168.1.5,10.0.0.7
+    // Test: FERRODL_FAKE_NET_FILE zeigt auf eine Datei mit z.B. "wifi,cell", "cell" oder "none"
+    let fake = std::env::var_os("FERRODL_FAKE_NET_FILE").map(|f| std::fs::read_to_string(f).unwrap_or_default());
     std::env::var("FERRODL_BIND_ADDRS")
         .unwrap_or_default()
         .split(',')
@@ -446,6 +494,10 @@ fn discover() -> Vec<NetPath> {
         .map(|(i, ip)| NetPath {
             kind: if i == 0 { Kind::Wifi } else { Kind::Cellular },
             route: Route::BindAddr(ip),
+        })
+        .filter(|p| match &fake {
+            None => true,
+            Some(f) => f.contains(if p.kind == Kind::Wifi { "wifi" } else { "cell" }),
         })
         .collect()
 }

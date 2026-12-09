@@ -15,7 +15,7 @@ fn main() {
         max_concurrent: 5,
     })
     .expect("aria2 start");
-    let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok() };
+    let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok(), data_dir: base.join("data"), speed_limit: std::env::var("LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0) };
     ferrodl::multilink::global().set_avoid_slow(std::env::var("NOAVOID").is_err());
     let (tx, rx) = std::sync::mpsc::channel();
     let tx2 = tx.clone();
@@ -32,7 +32,7 @@ fn main() {
         .run()
     });
     for u in std::env::args().skip(1) {
-        tx.send(Cmd::Add(u)).unwrap();
+        tx.send(Cmd::Add(u, AddOpts { wifi_only: std::env::var("WIFIONLY").is_ok(), ..Default::default() })).unwrap();
     }
     if std::env::var("TOGGLE").is_ok() {
         std::thread::sleep(Duration::from_secs(3));

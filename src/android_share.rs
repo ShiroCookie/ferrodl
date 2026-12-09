@@ -74,6 +74,18 @@ pub fn take_shared_text() -> Option<String> {
     .flatten()
 }
 
+/// Neuer Text mit Link aus der Zwischenablage (einmalig, siehe MainActivity.onWindowFocusChanged).
+pub fn take_new_clip() -> Option<String> {
+    call_static(|env, class| {
+        let v = env.call_static_method(class, "takeNewClip", "()Ljava/lang/String;", &[])?.l()?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&JString::from(v))?.into()))
+    })
+    .flatten()
+}
+
 /// Oeffnet das Android-Teilen-Menue mit dem Text.
 pub fn share_text(text: &str) -> bool {
     call_static(|env, class| {
