@@ -85,7 +85,7 @@ Dateien aus dem nativeLibraryDir aus, deshalb ist `extractNativeLibs=true` geset
 ### Einfach: GitHub Actions
 Projekt in ein GitHub-Repo pushen. Der Workflow `.github/workflows/android.yml` baut das APK
 und hängt es als Artefakt *FerroDL-apk* an. Ein Tag `v…` (z. B. `git tag v0.2.0 && git push origin v0.2.0`)
-erstellt zusätzlich ein GitHub-Release mit der APK. Für gleichbleibende Signatur (Updates ohne
+erstellt bzw. bestückt ein GitHub-Release mit der APK. Für gleichbleibende Signatur (Updates ohne
 Neuinstallation) die Secrets `KEYSTORE_B64` (base64 des Keystores) und `KEYSTORE_PASSWORD` setzen.
 
 ### Lokal
