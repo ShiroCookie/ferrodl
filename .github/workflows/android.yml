@@ -53,10 +53,13 @@ jobs:
 
       - name: APK bauen
         env:
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_LATEST_HOME }}
           CARGO_APK_RELEASE_KEYSTORE: ${{ github.workspace }}/release.keystore
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'android' }}
-        run: cargo apk2 build --release --lib
+        run: |
+          # Runner-Variable ist nur in der Shell sichtbar, nicht im env-Kontext
+          export ANDROID_NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
+          echo "NDK: $ANDROID_NDK_ROOT"
+          cargo apk2 build --release --lib
 
       - name: APK umbenennen
         run: |
