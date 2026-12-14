@@ -8,7 +8,7 @@ export struct DownloadItem {
     links: string,
     // Anteil Mobilfunk 0..1, negativ = keine Anzeige
     mobile-share: float,
-    // active | waiting | paused | error | complete | removed | probing
+    // active | waiting | paused | error | complete | removed | probing | processing
     state: string,
     state-text: string,
     // 0..1, negativ = unbekannt
@@ -18,6 +18,12 @@ export struct DownloadItem {
     eta: string,
     info: string,
     error: string,
+}
+
+/// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
+export struct SbItem {
+    label: string,
+    action: int,
 }
 
 /// Grundfarbe der App (live aenderbar)
@@ -317,13 +323,27 @@ component DownloadCard inherits Rectangle {
                 kind: "tonal";
                 clicked => { root.retry(); }
             }
-            if item.state != "probing" : PillButton {
+            if item.state != "probing" && item.state != "processing" : PillButton {
                 compact: true;
                 text: "Entfernen";
                 kind: "danger";
                 clicked => { root.remove(); }
             }
         }
+    }
+}
+
+/// Drei bis vier Knoepfe, einer davon gewaehlt
+component Segmented inherits HorizontalLayout {
+    in property <[string]> options;
+    in property <int> selected;
+    callback pick(int);
+    spacing: 6px;
+    for o[i] in options : PillButton {
+        compact: true;
+        text: o;
+        kind: i == root.selected ? "filled" : "outline";
+        clicked => { root.pick(i); }
     }
 }
 
@@ -487,6 +507,18 @@ export component AppWindow inherits Window {
     callback accent-changed(color);
     callback save-settings(int, int, string, int);
 
+    // ---- Videos
+    in property <[string]> quality-labels: ["Beste"];
+    in property <int> set-video-quality: 0;
+    in property <int> set-video-container: 0;
+    in property <[SbItem]> sb-items;
+    in property <string> video-stats;
+    callback video-quality(int);
+    callback video-container(int);
+    // Kategorie (-1 = alle), Aktion
+    callback sb-action(int, int);
+    callback refresh-stats();
+
     property <string> remove-id: "";
     changed add-text => { root.add-text-edited(root.add-text); }
     changed add-name => { root.check-target(); }
@@ -517,7 +549,7 @@ export component AppWindow inherits Window {
                         alignment: center;
                         HeaderButton {
                             text: "Einst.";
-                            clicked => { root.page = 2; }
+                            clicked => { root.refresh-stats(); root.page = 2; }
                         }
                     }
                 }
@@ -953,6 +985,120 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    // ---------------- Videos ----------------
+                    Rectangle { height: 1px; background: Theme.border; }
+                    Text {
+                        text: "Videos (YouTube & Co.)";
+                        color: Palette.foreground;
+                        font-size: 17px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Qualität";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        PillButton {
+                            compact: true;
+                            kind: "tonal";
+                            text: "‹";
+                            enabled: root.set-video-quality > 0;
+                            clicked => { root.video-quality(root.set-video-quality - 1); }
+                        }
+                        Text {
+                            text: root.quality-labels[root.set-video-quality];
+                            min-width: 140px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 15px;
+                            color: Palette.foreground;
+                        }
+                        PillButton {
+                            compact: true;
+                            kind: "tonal";
+                            text: "›";
+                            enabled: root.set-video-quality < root.quality-labels.length - 1;
+                            clicked => { root.video-quality(root.set-video-quality + 1); }
+                        }
+                        Rectangle { }
+                    }
+                    Text {
+                        text: "Format";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        Segmented {
+                            options: ["MKV", "MP4"];
+                            selected: root.set-video-container;
+                            pick(i) => { root.video-container(i); }
+                        }
+                        Rectangle { }
+                    }
+                    Text {
+                        text: "MKV verträgt alle Codecs. MP4 ist kompatibler, kann aber bei manchen Kombinationen scheitern. Audio-Downloads ignorieren das.";
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        color: Palette.foreground.with-alpha(0.65);
+                    }
+                    Text {
+                        text: "SponsorBlock";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Schneiden: Abschnitt wird ohne Neukodierung aus der Datei entfernt. Markieren: wird als Kapitel eingetragen.";
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        color: Palette.foreground.with-alpha(0.65);
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Alle auf einmal";
+                            color: Palette.foreground;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            Segmented {
+                                options: ["Ignorieren", "Markieren", "Schneiden"];
+                                selected: -1;
+                                pick(i) => { root.sb-action(-1, i); }
+                            }
+                            Rectangle { }
+                        }
+                    }
+                    for item[idx] in root.sb-items : VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: item.label;
+                            color: Palette.foreground;
+                            font-size: 13px;
+                        }
+                        HorizontalLayout {
+                            Segmented {
+                                options: ["Ignorieren", "Markieren", "Schneiden"];
+                                selected: item.action;
+                                pick(i) => { root.sb-action(idx, i); }
+                            }
+                            Rectangle { }
+                        }
+                    }
+                    Text {
+                        text: "Statistik";
+                        color: Palette.foreground;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.video-stats;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        color: Palette.foreground.with-alpha(0.75);
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
                     Text {
                         text: "Grundfarbe";
                         color: Palette.foreground;

@@ -7,6 +7,16 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  # Vom NewPipe-Updater: Abhaengigkeit + Version anheben, bauen, erst nach
+  # erfolgreichem Build committen und veroeffentlichen.
+  workflow_call:
+    inputs:
+      newpipe_version:
+        type: string
+        required: true
+      app_version:
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -14,15 +24,28 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: "27.3.13750724"
+      NEWPIPE: ${{ inputs.newpipe_version }}
+      APP_VERSION: ${{ inputs.app_version }}
     steps:
       # actions/checkout kann (noch) keine SHA-256-Repos: selbst klonen
       - name: Checkout
         env:
           TOKEN: ${{ github.token }}
         run: |
-          git clone --depth 1 --branch "${GITHUB_REF_NAME}" \
+          REF="${GITHUB_REF_NAME}"
+          [ -n "$NEWPIPE" ] && REF=main
+          git clone --depth 1 --branch "$REF" \
             "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git log -1 --format='%H %s'
+
+      - name: NewPipeExtractor und Version anheben
+        if: env.NEWPIPE != ''
+        run: |
+          sed -i "s/^newpipeExtractorVersion=.*/newpipeExtractorVersion=${NEWPIPE}/" gradle.properties
+          sed -i "0,/^version = \".*\"/s//version = \"${APP_VERSION}\"/" Cargo.toml
+          git diff --stat
 
       - uses: actions/setup-java@v4
         with:
@@ -35,38 +58,75 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: cargo-apk2 installieren
-        run: cargo install cargo-apk2 --locked
+      - name: Werkzeuge (cargo-ndk, NDK)
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" "platforms;android-35" >/dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: aria2c (Android arm64) holen
         run: ./scripts/fetch-aria2.sh
 
+      - name: ffmpeg-Cache
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: android-libs/arm64-v8a/libffmpeg.so
+          key: ffmpeg-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+
+      - name: ffmpeg (arm64, minimal, mit lame) bauen
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: |
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          WITH_LAME=1 ./scripts/build-ffmpeg.sh
+
       - name: Keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
+          RELEASE=0
+          case "$GITHUB_REF" in refs/tags/v*) RELEASE=1 ;; esac
+          [ "$GITHUB_EVENT_NAME" = release ] && RELEASE=1
+          [ -n "$NEWPIPE" ] && RELEASE=1
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            PW="${KEYSTORE_PASSWORD:-android}"
+          elif [ "$RELEASE" = 1 ]; then
+            echo "::error::Secret KEYSTORE_B64 fehlt - ein Release mit Wegwerf-Schluessel waere nicht als Update installierbar."
+            exit 1
           else
-            # Ohne Secret: Wegwerf-Schluessel (Updates muessen dann neu installiert werden)
-            keytool -genkeypair -keystore release.keystore -alias ferrodl -keyalg RSA \
-              -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=FerroDL"
+            # Testbuild ohne Secret: Wegwerf-Schluessel
+            PW=android
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -alias ferrodl -keyalg RSA \
+              -keysize 2048 -validity 10000 -storepass "$PW" -keypass "$PW" -dname "CN=FerroDL"
           fi
+          # cargo-apk signierte mit dem ersten Schluessel im Keystore: denselben verwenden
+          ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$PW" \
+            | grep -i PrivateKeyEntry | head -1 | cut -d, -f1)
+          [ -n "$ALIAS" ] || { echo "::error::Kein Schluessel im Keystore gefunden"; exit 1; }
+          echo "Alias: $ALIAS"
+          {
+            echo "FERRODL_KEYSTORE=$RUNNER_TEMP/release.keystore"
+            echo "FERRODL_KEYSTORE_PASSWORD=$PW"
+            echo "FERRODL_KEY_PASSWORD=$PW"
+            echo "FERRODL_KEY_ALIAS=$ALIAS"
+          } >> "$GITHUB_ENV"
 
       - name: APK bauen
-        env:
-          CARGO_APK_RELEASE_KEYSTORE: ${{ github.workspace }}/release.keystore
-          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'android' }}
-        run: |
-          # Runner-Variable ist nur in der Shell sichtbar, nicht im env-Kontext
-          export ANDROID_NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
-          echo "NDK: $ANDROID_NDK_ROOT"
-          cargo apk2 build --release --lib
+        run: ./gradlew assembleRelease --no-daemon
 
-      - name: APK umbenennen
+      - name: APK pruefen und umbenennen
         run: |
-          APK=$(find target -path '*apk*' -name '*.apk' | head -1)
-          cp "$APK" "FerroDL-${GITHUB_REF_NAME//\//-}.apk"
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs "$APK" | grep -i "SHA-256"
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/lib(ferrodl|aria2c|ffmpeg)\.so"
+          [ "$(unzip -l "$APK" | grep -cE 'lib(ferrodl|aria2c|ffmpeg)\.so')" = 3 ] \
+            || { echo "::error::Native Bibliothek fehlt in der APK"; exit 1; }
+          NAME="${GITHUB_REF_NAME//\//-}"
+          [ -n "$NEWPIPE" ] && NAME="v${APP_VERSION}"
+          cp "$APK" "FerroDL-${NAME}.apk"
           ls -la FerroDL-*.apk
 
       - uses: actions/upload-artifact@v4
@@ -74,15 +134,32 @@ jobs:
           name: FerroDL-apk
           path: FerroDL-*.apk
 
-      # Tag v* -> GitHub-Release mit der APK; im Web angelegtes Release -> APK anhaengen
+      # Nur nach erfolgreichem Build: Anhebung committen, dann Release anlegen
+      - name: Anhebung committen
+        if: env.NEWPIPE != ''
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradle.properties Cargo.toml Cargo.lock
+          git commit -m "NewPipeExtractor ${NEWPIPE}, Version ${APP_VERSION}"
+          git push origin HEAD
+          echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      # Tag v* / im Web angelegtes Release / NewPipe-Update -> APK ans Release
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release' || env.NEWPIPE != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" --clobber
+          TAG="$GITHUB_REF_NAME"
+          if [ -n "$NEWPIPE" ]; then
+            TAG="v${APP_VERSION}"
+            gh release create "$TAG" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" \
+              --title "FerroDL $TAG" \
+              --notes "Automatisches Update: NewPipeExtractor ${NEWPIPE} (YouTube-Extraktion aktualisiert)."
+          elif gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" FerroDL-*.apk \
-              --repo "$GITHUB_REPOSITORY" --title "FerroDL $GITHUB_REF_NAME" --generate-notes
+            gh release create "$TAG" FerroDL-*.apk \
+              --repo "$GITHUB_REPOSITORY" --title "FerroDL $TAG" --generate-notes
           fi

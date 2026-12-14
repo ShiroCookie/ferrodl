@@ -86,6 +86,27 @@ pub fn take_new_clip() -> Option<String> {
     .flatten()
 }
 
+/// Video-Link ueber NewPipeExtractor aufloesen (blockiert: Netzwerk). Antwort als JSON.
+pub fn video_info(url: &str, quality: &str) -> Option<String> {
+    call_static(|env, class| {
+        let u = env.new_string(url)?;
+        let q = env.new_string(quality)?;
+        let v = env
+            .call_static_method(
+                class,
+                "videoInfo",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&u), JValue::Object(&q)],
+            )?
+            .l()?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&JString::from(v))?.into()))
+    })
+    .flatten()
+}
+
 /// Oeffnet das Android-Teilen-Menue mit dem Text.
 pub fn share_text(text: &str) -> bool {
     call_static(|env, class| {

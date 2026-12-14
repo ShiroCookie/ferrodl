@@ -14,6 +14,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod jobs;
+use jobs::VideoJob;
+
 /// Zaehlt Manager-Instanzen: ein im Hintergrund weiterlaufender Manager raeumt das Feld,
 /// sobald eine neue Activity einen eigenen startet.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -28,6 +31,10 @@ pub struct Settings {
     pub data_dir: PathBuf,
     /// Gesamt-Tempolimit in Bytes/s, 0 = unbegrenzt
     pub speed_limit: u64,
+    /// Videos: Qualitaet, Container, SponsorBlock
+    pub video: crate::video::VideoSettings,
+    /// ffmpeg-Programm (Android: libffmpeg.so im nativeLibraryDir)
+    pub ffmpeg: PathBuf,
 }
 
 /// Optionen aus dem Hinzufuegen-Dialog
@@ -42,6 +49,10 @@ pub struct AddOpts {
     pub overwrite: bool,
     /// Speicherplatz wurde im Dialog schon geprueft/bestaetigt
     pub space_confirmed: bool,
+    /// als normalen Download laden, auch wenn es wie ein Video-Link aussieht
+    pub no_video: bool,
+    /// eigener User-Agent (Video-Streams)
+    pub user_agent: Option<String>,
 }
 
 /// Was die App sich je Download merkt (ueberlebt Neustarts, wandert bei Neustarts zur neuen gid)
@@ -57,6 +68,8 @@ struct Meta {
     attempts: u32,
     /// Fallback auf 1 Verbindung schon passiert
     fell_back: bool,
+    /// eigener User-Agent (bleibt bei Neustarts erhalten)
+    user_agent: Option<String>,
 }
 
 /// Fehlercodes, die nach Netzproblem aussehen: Verbindungen nicht reduzieren, sondern spaeter fortsetzen
@@ -84,6 +97,11 @@ pub enum Cmd {
     Settings(Settings),
     /// Multilink (WLAN + Mobilfunk) live an/aus
     Multilink(bool),
+    /// Video-Link aufgeloest (oder nicht)
+    VideoExtracted { key: String, result: Result<crate::video::VideoInfo, (bool, String)> },
+    /// Nachbearbeitung (SponsorBlock + ffmpeg) fertig
+    VideoProcessed { key: String, result: Result<jobs::Processed, String> },
+    VideoSettings(crate::video::VideoSettings),
     /// Thread beenden und aria2 herunterfahren (Desktop)
     Quit,
     /// UI geschlossen, aria2 weiterlaufen lassen. Android: der Manager arbeitet im
@@ -163,6 +181,8 @@ pub struct Manager {
     /// fehlgeschlagene Downloads, die automatisch fortgesetzt werden: gid -> faellig ab
     retry: HashMap<String, Instant>,
     net: NetState,
+    /// Video-Downloads (je Video eine Karte, Teil-Streams laufen als normale aria2-Downloads)
+    jobs: Vec<VideoJob>,
 }
 
 impl Manager {
@@ -199,6 +219,7 @@ impl Manager {
             meta: HashMap::new(),
             retry: HashMap::new(),
             net: NetState { available: true, wifi: true },
+            jobs: Vec::new(),
         }
     }
 
@@ -281,6 +302,7 @@ impl Manager {
         if let Err(e) = self.apply_global() {
             self.pending_msg = Some(e);
         }
+        self.load_jobs();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -337,6 +359,10 @@ impl Manager {
             Cmd::Add(text, opts) => {
                 for url in text.split_whitespace() {
                     let url = url.to_string();
+                    if !opts.no_video && crate::video::is_video_url(&url) {
+                        self.start_video(url, &opts);
+                        continue;
+                    }
                     self.next_probe += 1;
                     let id = self.next_probe;
                     self.probing.push((id, url.clone()));
@@ -391,6 +417,12 @@ impl Manager {
                 let meta = Meta { wifi_only: opts.wifi_only, name: opts.out.clone(), ..Default::default() };
                 let gid = self.add_uri(&url, conns, &opts, meta)?;
                 self.info.insert(gid, info);
+            }
+            // Video-Karten: Befehl auf die Teil-Downloads anwenden
+            cmd @ (Cmd::Pause(_) | Cmd::Resume(_) | Cmd::Move(..) | Cmd::Retry(_) | Cmd::Remove(..))
+                if self.is_job_cmd(&cmd) =>
+            {
+                return self.job_cmd(cmd);
             }
             Cmd::Pause(gid) => {
                 self.aria.call("aria2.pause", vec![json!(gid)])?;
@@ -456,6 +488,7 @@ impl Manager {
                 }
             }
             Cmd::ClearFinished => {
+                self.clear_finished_jobs();
                 let stopped = self.aria.call("aria2.tellStopped", vec![json!(0), json!(1000), json!(["gid", "status"])])?;
                 for s in stopped.as_array().into_iter().flatten() {
                     if s["status"] == "complete" {
@@ -477,6 +510,9 @@ impl Manager {
                 self.ml.set_enabled(on);
                 self.reconnect_multi()?;
             }
+            Cmd::VideoExtracted { key, result } => self.video_extracted(key, result)?,
+            Cmd::VideoProcessed { key, result } => self.video_processed(key, result),
+            Cmd::VideoSettings(v) => self.settings.video = v,
             Cmd::Quit | Cmd::Detach => {}
         }
         Ok(())
@@ -518,6 +554,9 @@ impl Manager {
         }
         if let Some(o) = add.out.as_deref().filter(|o| !o.is_empty()) {
             opts["out"] = json!(o);
+        }
+        if let Some(ua) = add.user_agent.as_deref() {
+            opts["user-agent"] = json!(ua);
         }
         let gid = self.aria.call("aria2.addUri", vec![json!([url]), opts])?;
         let gid = gid.as_str().map(str::to_owned).ok_or("addUri: keine gid")?;
@@ -563,8 +602,10 @@ impl Manager {
         let dir = st["dir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from);
         let meta = self.meta.remove(&gid).unwrap_or_default();
         self.ml.set_wifi_only(&gid, false);
-        let add = AddOpts { out, dir, ..Default::default() };
-        self.add_uri(&url, conns, &add, meta)
+        let add = AddOpts { out, dir, user_agent: meta.user_agent.clone(), ..Default::default() };
+        let new = self.add_uri(&url, conns, &add, meta)?;
+        self.remap_part(&gid, &new);
+        Ok(new)
     }
 
     /// Fehlerbehandlung:
@@ -587,6 +628,9 @@ impl Manager {
         // "1 / No URI available" ohne Netz ist auch ein Netzproblem
         let net_error = NET_CODES.contains(&code) || !self.net.available;
         let meta = self.meta.get(&gid).cloned().unwrap_or_default();
+        if !net_error && self.video_part_failed(&gid, code) {
+            return;
+        }
         if !net_error && !meta.fell_back && self.connections_of(&gid) > 1 {
             let reason = st["errorMessage"].as_str().unwrap_or("").to_string();
             match self.readd(st, 1) {
@@ -805,9 +849,21 @@ impl Manager {
             .chain(stopped.iter().rev())
             .collect();
         self.update_dl_rates(&all);
+        // Video-Teile nicht einzeln zeigen, sondern je Video eine Karte
+        let parts = self.part_gids();
+        let by_gid: HashMap<String, Value> = all
+            .iter()
+            .filter_map(|v| Some((v["gid"].as_str()?.to_string(), (*v).clone())))
+            .filter(|(g, _)| parts.contains(g))
+            .collect();
+        let (job_top, job_done) = self.update_jobs(&by_gid);
+        rows.extend(job_top);
         for v in all {
-            rows.push(self.make_row(v));
+            if !v["gid"].as_str().is_some_and(|g| parts.contains(g)) {
+                rows.push(self.make_row(v));
+            }
         }
+        rows.extend(job_done);
 
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
             Ok(g) => {
@@ -838,7 +894,9 @@ impl Manager {
             + self.probing.len()
             // wartet auf WLAN oder automatische Wiederholung: Dienst am Leben halten
             + self.meta.values().filter(|m| m.wifi_paused).count()
-            + self.retry.len();
+            + self.retry.len()
+            // Video wird aufgeloest oder nachbearbeitet
+            + self.jobs_busy();
         self.service_text = global.clone();
         self.report_service(false);
         let multilink = self.multilink_status();

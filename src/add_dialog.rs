@@ -19,6 +19,8 @@ struct State {
     /// zuletzt automatisch eingesetzter Name (vom Nutzer geaenderte Namen bleiben)
     auto_name: String,
     default_dir: PathBuf,
+    /// "Beste Qualität · SponsorBlock: ..." fuer erkannte Video-Links
+    video_hint: String,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -26,6 +28,10 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(State::default))
+}
+
+pub fn set_video_hint(hint: String) {
+    with(|s| s.video_hint = hint);
 }
 
 pub fn set_default_dir(dir: PathBuf) {
@@ -89,8 +95,18 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             s.probe_info.clear();
             s.generation
         });
-        ui.set_add_single(list.len() <= 1);
+        let is_video = list.len() == 1 && crate::video::is_video_url(&list[0]);
+        ui.set_add_single(list.len() <= 1 && !is_video);
         let auto = with(|s| s.auto_name.clone());
+        if is_video {
+            // Titel, Qualitaet und Schnitt bestimmt FerroDL nach dem Start selbst
+            if ui.get_add_name() == auto {
+                ui.set_add_name("".into());
+            }
+            with(|s| s.probe_info = format!("Video erkannt · {}", s.video_hint));
+            check_target(&ui);
+            return;
+        }
         if list.len() != 1 || !list[0].contains("://") {
             if ui.get_add_name() == auto {
                 ui.set_add_name("".into());
@@ -166,7 +182,8 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
         if text.is_empty() {
             return;
         }
-        let single = links(&text).len() == 1;
+        let list = links(&text);
+        let single = list.len() == 1 && !crate::video::is_video_url(&list[0]);
         let dir = ui.get_add_dir().trim().to_string();
         let opts = AddOpts {
             out: if single { sanitize(ui.get_add_name().trim()) } else { None },
@@ -174,6 +191,7 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             wifi_only: ui.get_add_wifi_only(),
             overwrite: ui.get_add_exists() && ui.get_add_overwrite(),
             space_confirmed: !ui.get_add_warning().is_empty(),
+            ..Default::default()
         };
         send(Cmd::Add(text, opts));
         with(|s| s.auto_name.clear());

@@ -6,6 +6,7 @@ mod android_share;
 #[cfg(all(target_os = "android", ndk_hash_memory_shim))]
 mod ndk_shim;
 pub mod probe;
+pub mod video;
 mod add_dialog;
 
 use manager::{Cmd, Manager, Settings, Snapshot};
@@ -22,6 +23,8 @@ pub struct Platform {
     pub data_dir: PathBuf,
     pub default_download_dir: PathBuf,
     pub aria2_bin: PathBuf,
+    /// ffmpeg fuer Videos (Android: libffmpeg.so im nativeLibraryDir)
+    pub ffmpeg_bin: PathBuf,
     pub ca_bundle: Option<PathBuf>,
     /// Android: aria2 beim Schliessen der Activity weiterlaufen lassen
     pub keep_aria2_running: bool,
@@ -40,6 +43,8 @@ struct Config {
     accent: String,
     /// Tempolimit in Bytes/s, 0 = aus
     speed_limit: u64,
+    /// Videos: Qualitaet, Container, SponsorBlock je Kategorie
+    video: video::VideoSettings,
 }
 
 /// Stufen fuers Tempolimit (Bytes/s), 0 = aus
@@ -56,6 +61,7 @@ impl Default for Config {
             avoid_slow: true,
             accent: "#2e7d32".into(),
             speed_limit: 0,
+            video: video::VideoSettings::default(),
         }
     }
 }
@@ -140,7 +146,10 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         multilink: cfg.multilink,
         data_dir: p.data_dir.clone(),
         speed_limit: cfg.speed_limit,
+        video: cfg.video.clone(),
+        ffmpeg: p.ffmpeg_bin.clone(),
     };
+    video_settings_ui(&ui, &cfg.video, &p.data_dir);
     ui.set_limit_labels(ModelRc::new(VecModel::from(
         LIMITS.iter().map(|b| SharedString::from(limit_label(*b))).collect::<Vec<_>>(),
     )));
@@ -289,11 +298,60 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             s(Cmd::Multilink(on))
         }
     });
+    {
+        // Video-Einstellungen gelten sofort (wie Farbe/Toggles)
+        let apply = {
+            let s = send.clone();
+            let weak = ui.as_weak();
+            let cfg_path = cfg_path.clone();
+            let data_dir = p.data_dir.clone();
+            move |f: &dyn Fn(&mut video::VideoSettings)| {
+                let mut cfg = load_config(&cfg_path);
+                f(&mut cfg.video);
+                save_config(&cfg_path, &cfg);
+                if let Some(ui) = weak.upgrade() {
+                    video_settings_ui(&ui, &cfg.video, &data_dir);
+                }
+                s(Cmd::VideoSettings(cfg.video));
+            }
+        };
+        let a = apply.clone();
+        ui.on_video_quality(move |i| {
+            a(&|v| v.quality = video::Quality::ALL[(i.max(0) as usize).min(video::Quality::ALL.len() - 1)])
+        });
+        let a = apply.clone();
+        ui.on_video_container(move |i| {
+            a(&|v| v.container = video::Container::ALL[(i.max(0) as usize).min(video::Container::ALL.len() - 1)])
+        });
+        let a = apply.clone();
+        ui.on_sb_action(move |cat, act| {
+            let act = video::SbAction::ALL[(act.max(0) as usize).min(2)];
+            a(&|v| {
+                let cats: Vec<&str> = if cat < 0 {
+                    video::SB_CATEGORIES.iter().map(|(k, _)| *k).collect()
+                } else {
+                    video::SB_CATEGORIES.get(cat as usize).map(|(k, _)| *k).into_iter().collect()
+                };
+                for c in cats {
+                    v.sponsor_actions.insert(c.to_string(), act);
+                }
+            })
+        });
+        let weak = ui.as_weak();
+        let data_dir = p.data_dir.clone();
+        let cfg_path = cfg_path.clone();
+        ui.on_refresh_stats(move || {
+            if let Some(ui) = weak.upgrade() {
+                video_settings_ui(&ui, &load_config(&cfg_path).video, &data_dir);
+            }
+        });
+    }
     ui.on_save_settings({
         let s = send.clone();
         let weak = ui.as_weak();
         let cfg_path = cfg_path.clone();
         let data_dir = p.data_dir.clone();
+        let ffmpeg = p.ffmpeg_bin.clone();
         move |conn, conc, dir, limit| {
             let mut cfg = load_config(&cfg_path);
             cfg.max_connections = conn.clamp(1, 16) as u32;
@@ -315,6 +373,8 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                 multilink: cfg.multilink,
                 data_dir: data_dir.clone(),
                 speed_limit: cfg.speed_limit,
+                video: cfg.video.clone(),
+                ffmpeg: ffmpeg.clone(),
             }))
         }
     });
@@ -334,6 +394,29 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
 fn known_url(ui: &AppWindow, links: &str) -> bool {
     let rows = ui.get_downloads();
     links.split_whitespace().all(|l| rows.iter().any(|r| r.url == l))
+}
+
+/// Video-Einstellungen und Statistik in die Oberflaeche uebernehmen
+fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings, data_dir: &Path) {
+    let labels: Vec<SharedString> = video::Quality::ALL.iter().map(|q| q.label().into()).collect();
+    ui.set_quality_labels(ModelRc::new(VecModel::from(labels)));
+    ui.set_set_video_quality(video::Quality::ALL.iter().position(|q| *q == v.quality).unwrap_or(0) as i32);
+    ui.set_set_video_container(video::Container::ALL.iter().position(|c| *c == v.container).unwrap_or(0) as i32);
+    let items: Vec<SbItem> = video::SB_CATEGORIES
+        .iter()
+        .map(|(k, l)| SbItem {
+            label: (*l).into(),
+            action: video::SbAction::ALL.iter().position(|a| *a == v.sb_action(k)).unwrap_or(0) as i32,
+        })
+        .collect();
+    ui.set_sb_items(ModelRc::new(VecModel::from(items)));
+    ui.set_video_stats(video::Stats::load(data_dir).summary().into());
+    let cut = v.sb_wanted().iter().filter(|c| v.sb_action(c) == video::SbAction::Remove).count();
+    add_dialog::set_video_hint(format!(
+        "{} · SponsorBlock: {}",
+        v.quality.label(),
+        if cut > 0 { format!("{cut} Kategorie(n) werden herausgeschnitten") } else { "nichts wird geschnitten".into() }
+    ));
 }
 
 fn parse_hex_color(s: &str) -> Option<slint::Color> {
@@ -382,6 +465,7 @@ fn android_main(app: slint::android::AndroidApp) {
 
     let platform = Platform {
         aria2_bin: native_lib_dir().map(|d| d.join("libaria2c.so")).unwrap_or_else(|| PathBuf::from("libaria2c.so")),
+        ffmpeg_bin: native_lib_dir().map(|d| d.join("libffmpeg.so")).unwrap_or_else(|| PathBuf::from("libffmpeg.so")),
         ca_bundle: aria2::build_ca_bundle(&data_dir.join("ca-bundle.pem")),
         data_dir,
         default_download_dir,
@@ -459,6 +543,7 @@ pub fn desktop_platform() -> Platform {
         .join("ferrodl");
     Platform {
         aria2_bin: std::env::var_os("FERRODL_ARIA2C").map(PathBuf::from).unwrap_or_else(|| "aria2c".into()),
+        ffmpeg_bin: std::env::var_os("FERRODL_FFMPEG").map(PathBuf::from).unwrap_or_else(|| "ffmpeg".into()),
         default_download_dir: home.join("Downloads/FerroDL"),
         data_dir,
         ca_bundle: None,

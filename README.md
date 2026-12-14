@@ -8,6 +8,28 @@ per JSON-RPC gesteuert.
 
 ## Funktionen
 
+### Videos (YouTube & Co.) mit SponsorBlock
+
+- Link teilen oder einfügen (youtube.com `watch`/`shorts`/`live`, youtu.be, music/m.youtube.com,
+  SoundCloud, Bandcamp, media.ccc.de, PeerTube/Framatube). FerroDL löst ihn mit
+  [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) auf, kein yt-dlp.
+  Andere Links bleiben normale Downloads.
+- **Qualität** (Einstellungen): Beste / 2160p / 1440p / 1080p / 720p / 480p / Audio (Original) / Audio MP3.
+  Getrennte Bild- und Tonspuren werden beide geladen, eine Karte zeigt den gemeinsamen Fortschritt.
+  YouTube-Streams laufen mit 1 Verbindung (YouTube drosselt sonst), andere Seiten mit mehreren.
+- **SponsorBlock:** Segmente werden über die
+  [SponsorBlock-API](https://sponsor.ajay.app) abgefragt (nur ein Hash-Präfix der Video-ID verlässt das Gerät)
+  und mit ffmpeg **ohne Neukodierung** (`-c copy`) aus der Datei geschnitten. Pro Kategorie einstellbar:
+  *Schneiden*, *Markieren* (wird als Kapitel eingetragen) oder *Ignorieren*.
+  Standard: Sponsor, Eigenwerbung und Interaktionshinweise schneiden; Intro, Outro und Vorschau markieren.
+  Überlappende Segmente werden zusammengefasst. Ist die API nicht erreichbar, wird das Video unverändert gespeichert.
+  Weil ohne Neukodierung nur an Keyframes geschnitten werden kann, bleibt manchmal ein Rest von wenigen Sekunden.
+- **Container** MKV (Standard, verträgt jeden Codec) oder MP4.
+- Abgelaufene Stream-Links werden automatisch neu aufgelöst. Fehler stehen direkt auf der Karte.
+- **Statistik** in den Einstellungen: Videos, geladene Datenmenge, eingesparte Zeit pro Kategorie.
+
+### Allgemein
+
 - **Automatische Multi-Verbindungs-Erkennung:** Vor jedem Download schickt FerroDL
   `Range: bytes=0-0` an den Server.
   - `206 Partial Content` → Download mit bis zu *N* Verbindungen (einstellbar, 1–16)
@@ -72,41 +94,50 @@ per JSON-RPC gesteuert.
 | `src/probe.rs` | Range-Erkennung |
 | `src/manager.rs` | Worker-Thread: Befehle, Polling, Fallback-Logik, Multilink-Umschalten |
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
+| `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt, Statistik |
+| `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
 | `src/lib.rs` | UI-Anbindung, Einstellungen, `android_main` |
 | `src/android_share.rs` | JNI-Brücke zum Teilen |
-| `java/…/MainActivity.java` | dünne Hülle um `NativeActivity`: empfängt geteilte Links, öffnet das Teilen-Menü |
+| `app/src/main/java/…/VideoExtractor.java` | NewPipeExtractor-Anbindung (per JNI aufgerufen) |
+| `app/src/main/java/…/MainActivity.java` | dünne Hülle um `NativeActivity`: empfängt geteilte Links, öffnet das Teilen-Menü |
 | `ui/app.slint` | Oberfläche |
 
-aria2c wird als `lib/arm64-v8a/libaria2c.so` ins APK gepackt. Android führt ab Version 10 nur
+aria2c und ffmpeg werden als `lib/arm64-v8a/libaria2c.so` bzw. `libffmpeg.so` ins APK gepackt. Android führt ab Version 10 nur
 Dateien aus dem nativeLibraryDir aus, deshalb ist `extractNativeLibs=true` gesetzt.
 
 ## APK bauen
 
 ### Einfach: GitHub Actions
-Projekt in ein GitHub-Repo pushen. Der Workflow `.github/workflows/android.yml` baut das APK
-und hängt es als Artefakt *FerroDL-apk* an. Ein Tag `v…` (z. B. `git tag v0.2.0 && git push origin v0.2.0`)
-erstellt bzw. bestückt ein GitHub-Release mit der APK. Für gleichbleibende Signatur (Updates ohne
-Neuinstallation) die Secrets `KEYSTORE_B64` (base64 des Keystores) und `KEYSTORE_PASSWORD` setzen.
+Der Workflow `.github/workflows/android.yml` baut bei jedem Push die APK (Artefakt *FerroDL-apk*).
+Ein im Web angelegtes Release bzw. ein Tag `v…` bekommt die signierte APK angehängt.
+Für gleichbleibende Signatur (Updates per Obtainium ohne Neuinstallation) müssen die Secrets
+`KEYSTORE_B64` (base64 des Keystores) und `KEYSTORE_PASSWORD` gesetzt sein; ohne sie bricht ein Release-Build ab.
 
-### Lokal
-Voraussetzungen: Android SDK + NDK, Java 17, Rust.
+`.github/workflows/update-newpipe.yml` prüft täglich, ob es eine neue NewPipeExtractor-Version gibt.
+Wenn ja, hebt er sie und die Patch-Version an, baut und signiert und veröffentlicht ein Release.
+Schlägt der Build fehl, gibt es kein Release, und der Lauf wird rot angezeigt.
+
+### Lokal (Gradle + cargo-ndk)
+Voraussetzungen: Android SDK (platform 35, NDK 27.3.13750724), Java 17, Rust.
 ```sh
 rustup target add aarch64-linux-android
-cargo install cargo-apk2
-export ANDROID_HOME=$HOME/Android/Sdk
-export ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/<version>
-./scripts/fetch-aria2.sh              # holt aria2c 1.37.0 (offizielles Android-Build)
-cargo apk2 run --lib                  # Debug-Build aufs per USB verbundene Handy
-# Release:
-keytool -genkeypair -keystore release.keystore -alias ferrodl -keyalg RSA -keysize 2048 -validity 10000
-CARGO_APK_RELEASE_KEYSTORE=$PWD/release.keystore CARGO_APK_RELEASE_KEYSTORE_PASSWORD=... \
-  cargo apk2 build --release --lib
+cargo install cargo-ndk
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties
+./scripts/fetch-aria2.sh                        # aria2c 1.37.0 (offizielles Android-Build)
+ANDROID_NDK_ROOT=$HOME/Android/Sdk/ndk/27.3.13750724 WITH_LAME=1 ./scripts/build-ffmpeg.sh
+./gradlew installDebug                          # aufs per USB verbundene Handy
+./gradlew assembleRelease                       # app/build/outputs/apk/release/
 ```
+Signieren: `keystore.properties` (nicht einchecken!) mit `storeFile`, `storePassword`, `keyAlias`,
+`keyPassword`, oder die Umgebungsvariablen `FERRODL_KEYSTORE`, `FERRODL_KEYSTORE_PASSWORD`,
+`FERRODL_KEY_ALIAS`, `FERRODL_KEY_PASSWORD`. Ohne Angaben wird mit dem Debug-Schlüssel signiert.
 
 ### Desktop (zum Entwickeln)
 Mit installiertem `aria2c` einfach `cargo run`. Multilink lässt sich am PC mit mehreren
 Quelladressen testen: `FERRODL_BIND_ADDRS=192.168.1.10,10.0.0.5 cargo run`.
 Headless-Test der Logik: `cargo run --example headless -- <url> ...`
+Videos am PC: `FERRODL_JAVA_CP=<Klassenpfad mit NewPipeExtractor>` (ruft `VideoExtractor` per `java` auf),
+`FERRODL_FFMPEG=<pfad>` (sonst `ffmpeg` aus dem PATH).
 
 ## Grenzen
 
@@ -115,3 +146,8 @@ Headless-Test der Logik: `cargo run --example headless -- <url> ...`
 - Multilink verteilt Verbindungen reihum auf alle nicht gemiedenen Netze.
   Mobilfunk-Traffic kostet Datenvolumen.
 - Nur arm64 (praktisch alle aktuellen Geräte).
+
+## Lizenz
+
+GPLv3 oder neuer, siehe [LICENSE](LICENSE). FerroDL nutzt NewPipeExtractor (GPLv3),
+aria2 (GPLv2+) und FFmpeg (LGPL/GPL, mit LAME).

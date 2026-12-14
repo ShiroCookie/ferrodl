@@ -1,0 +1,58 @@
+name: NewPipeExtractor-Update
+
+# Taeglich pruefen, ob es eine neuere NewPipeExtractor-Version gibt (YouTube aendert
+# oft etwas). Wenn ja: Abhaengigkeit + Patch-Version anheben, bauen, signieren und
+# als GitHub-Release veroeffentlichen (Obtainium holt es von dort).
+# Schlaegt der Build fehl, gibt es kein Release, der Lauf wird rot angezeigt.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: newpipe-update
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      newpipe: ${{ steps.v.outputs.newpipe }}
+      app: ${{ steps.v.outputs.app }}
+    steps:
+      - name: Versionen vergleichen
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LATEST=$(gh api repos/TeamNewPipe/NewPipeExtractor/releases/latest --jq .tag_name)
+          raw() { gh api "repos/${GITHUB_REPOSITORY}/contents/$1?ref=main" -H "Accept: application/vnd.github.raw"; }
+          CURRENT=$(raw gradle.properties | sed -n 's/^newpipeExtractorVersion=//p' | tr -d '[:space:]')
+          APP=$(raw Cargo.toml | sed -n '0,/^version = "\(.*\)"/s//\1/p')
+          echo "NewPipeExtractor: aktuell $CURRENT, neueste $LATEST; App $APP"
+          [ -n "$LATEST" ] && [ -n "$CURRENT" ] && [ -n "$APP" ] \
+            || { echo "::error::Versionen nicht lesbar"; exit 1; }
+          NEWEST=$(printf '%s\n%s\n' "${CURRENT#v}" "${LATEST#v}" | sort -V | tail -1)
+          if [ "$NEWEST" = "${CURRENT#v}" ]; then
+            echo "Nichts zu tun."
+            exit 0
+          fi
+          IFS=. read -r MA MI PA <<< "$APP"
+          NEXT="$MA.$MI.$((PA + 1))"
+          echo "Update auf $LATEST, App-Version $NEXT"
+          echo "newpipe=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "app=$NEXT" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.newpipe != ''
+    uses: ./.github/workflows/android.yml
+    with:
+      newpipe_version: ${{ needs.check.outputs.newpipe }}
+      app_version: ${{ needs.check.outputs.app }}
+    secrets: inherit

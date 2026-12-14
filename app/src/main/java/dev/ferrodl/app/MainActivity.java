@@ -122,6 +122,11 @@ public class MainActivity extends NativeActivity {
         return s;
     }
 
+    /** Aus Rust (Worker-Thread): Video-Link aufloesen, Antwort als JSON (siehe VideoExtractor). */
+    public static String videoInfo(String url, String quality) {
+        return VideoExtractor.extract(url, quality);
+    }
+
     /** Aus Rust: Hintergrund-Dienst je nach Anzahl laufender Downloads starten/stoppen. */
     public static void updateService(int active, String status) {
         Context c = appContext;

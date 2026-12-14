@@ -1240,11 +1240,12 @@ dependencies = [
 
 [[package]]
 name = "ferrodl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jni 0.21.1",
  "libc",
  "ndk-context",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

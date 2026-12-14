@@ -1,6 +1,7 @@
 [package]
 name = "ferrodl"
-version = "0.2.0"
+version = "0.3.0"
+license = "GPL-3.0-or-later"
 edition = "2021"
 description = "Einfacher Download-Manager fuer Android (aria2c als Engine)"
 
@@ -13,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = "0.6.5"
@@ -35,69 +37,4 @@ opt-level = "s"
 lto = true
 strip = true
 
-# ---- APK-Konfiguration fuer cargo-apk2 ----
-[package.metadata.android]
-package = "dev.ferrodl.app"
-apk_name = "FerroDL"
-build_targets = ["aarch64-linux-android"]
-# enthaelt arm64-v8a/libaria2c.so (siehe scripts/fetch-aria2.sh)
-runtime_libs = "android-libs"
-# Java-Huelle (MainActivity): Teilen empfangen/senden
-java_sources = "java"
-# App-Icon (adaptiv + klassisch), Quelle: icon/*.svg
-resources = "res"
-
-[package.metadata.android.sdk]
-min_sdk_version = 26
-target_sdk_version = 34
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.INTERNET"
-
-# Multilink: Netze auflisten und Mobilfunk parallel zu WLAN aktiv halten
-[[package.metadata.android.uses_permission]]
-name = "android.permission.ACCESS_NETWORK_STATE"
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.CHANGE_NETWORK_STATE"
-
-# Downloads im Hintergrund: Vordergrund-Dienst mit Benachrichtigung
-[[package.metadata.android.uses_permission]]
-name = "android.permission.FOREGROUND_SERVICE"
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.POST_NOTIFICATIONS"
-
-[package.metadata.android.application]
-label = "FerroDL"
-icon = "@mipmap/ic_launcher"
-# aria2c muss als echte Datei im nativeLibraryDir liegen, sonst ist es nicht ausfuehrbar
-extract_native_libs = true
-
-[[package.metadata.android.application.activity]]
-name = "dev.ferrodl.app.MainActivity"
-# Geteilte Links landen in der laufenden Instanz (onNewIntent)
-launch_mode = "singleTask"
-config_changes = "orientation|keyboardHidden|keyboard|screenSize|screenLayout|uiMode"
-
-[[package.metadata.android.application.activity.meta_data]]
-name = "android.app.lib_name"
-value = "ferrodl"
-
-[[package.metadata.android.application.activity.intent_filter]]
-actions = ["android.intent.action.MAIN"]
-categories = ["android.intent.category.LAUNCHER"]
-
-# "Teilen -> FerroDL" fuer Text/Links
-[[package.metadata.android.application.activity.intent_filter]]
-actions = ["android.intent.action.SEND"]
-categories = ["android.intent.category.DEFAULT"]
-data = [{ mime_type = "text/plain" }]
-
-[[package.metadata.android.application.service]]
-name = "dev.ferrodl.app.DownloadService"
-exported = false
-foreground_service_type = "dataSync"
+# APK: Gradle (app/build.gradle.kts) baut libferrodl.so per cargo-ndk

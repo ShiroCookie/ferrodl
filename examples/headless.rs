@@ -15,7 +15,7 @@ fn main() {
         max_concurrent: 5,
     })
     .expect("aria2 start");
-    let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok(), data_dir: base.join("data"), speed_limit: std::env::var("LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0) };
+    let settings = Settings { max_connections: 8, max_concurrent: 5, download_dir: base.join("dl"), multilink: std::env::var("ML").is_ok(), data_dir: base.join("data"), speed_limit: std::env::var("LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0), video: Default::default(), ffmpeg: std::env::var("FERRODL_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()).into() };
     ferrodl::multilink::global().set_avoid_slow(std::env::var("NOAVOID").is_err());
     let (tx, rx) = std::sync::mpsc::channel();
     let tx2 = tx.clone();
