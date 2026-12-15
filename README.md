@@ -16,7 +16,7 @@ per JSON-RPC gesteuert.
   Andere Links bleiben normale Downloads.
 - **Qualität** (Einstellungen): Beste / 2160p / 1440p / 1080p / 720p / 480p / Audio (Original) / Audio MP3.
   Getrennte Bild- und Tonspuren werden beide geladen, eine Karte zeigt den gemeinsamen Fortschritt.
-  YouTube-Streams laufen mit 1 Verbindung (YouTube drosselt sonst), andere Seiten mit mehreren.
+  YouTube lädt mit mehreren Verbindungen (höchstens 8), die alle über dasselbe Netz laufen, weil die Links an die IP gebunden sind. Eine einzelne lange Anfrage drosselt YouTube auf wenige MB/s.
 - **SponsorBlock:** Segmente werden über die
   [SponsorBlock-API](https://sponsor.ajay.app) abgefragt (nur ein Hash-Präfix der Video-ID verlässt das Gerät)
   und mit ffmpeg **ohne Neukodierung** (`-c copy`) aus der Datei geschnitten. Pro Kategorie einstellbar:

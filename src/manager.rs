@@ -70,6 +70,9 @@ struct Meta {
     fell_back: bool,
     /// eigener User-Agent (bleibt bei Neustarts erhalten)
     user_agent: Option<String>,
+    /// alle Verbindungen ueber ein Netz (Link ist an die IP gebunden, z. B. YouTube):
+    /// nie ueber den Multilink-Proxy verteilen
+    one_net: bool,
 }
 
 /// Fehlercodes, die nach Netzproblem aussehen: Verbindungen nicht reduzieren, sondern spaeter fortsetzen
@@ -543,7 +546,9 @@ impl Manager {
             opts["auto-file-renaming"] = json!("false");
         }
         // Nur Downloads mit mehreren Verbindungen laufen ueber den Multilink-Proxy
-        if let (true, Some(proxy)) = (conns > 1 || meta.wifi_only, self.ml.proxy_url()) {
+        // (Nur-WLAN auch an IP-gebundenen Links: der Proxy haelt sie dann komplett im WLAN)
+        let via_proxy = if meta.one_net { meta.wifi_only } else { conns > 1 || meta.wifi_only };
+        if let (true, Some(proxy)) = (via_proxy, self.ml.proxy_url()) {
             opts["all-proxy"] = json!(proxy);
             opts["proxy-method"] = json!("tunnel");
             // eigene gid, die aria2 als Proxy-Benutzer mitschickt -> Bytes je Download und Netz

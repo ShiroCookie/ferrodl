@@ -179,8 +179,16 @@ impl Manager {
         std::fs::create_dir_all(&work).map_err(|e| format!("Ordner {} nicht nutzbar: {e}", work.display()))?;
         // Galerie/Player sollen die Teil-Dateien nicht einsammeln
         let _ = std::fs::write(work.join(".nomedia"), b"");
-        // YouTube liefert mit einer Verbindung am schnellsten (gemessen), andere Seiten mehrere
-        let conns = if info.is_youtube() { 1 } else { self.settings.max_connections.clamp(1, 16) };
+        // YouTube drosselt eine lange Einzelanfrage (gemessen ~3 MB/s gegen ~14 MB/s in
+        // Abschnitten). Mehrere Verbindungen = mehrere begrenzte Range-Anfragen, wie bei yt-dlp.
+        // Hoechstens 8, damit YouTube nicht mit 429 antwortet.
+        let conns = if info.is_youtube() {
+            self.settings.max_connections.clamp(2, 8)
+        } else {
+            self.settings.max_connections.clamp(1, 16)
+        };
+        // YouTube-Links enthalten die IP des Abrufs: alle Verbindungen ueber dasselbe Netz
+        let one_net = info.is_youtube();
         let ua = (!info.user_agent.is_empty()).then(|| info.user_agent.clone());
         let id: String = info.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
 
@@ -221,7 +229,7 @@ impl Manager {
                 user_agent: ua.clone(),
                 ..Default::default()
             };
-            let meta = Meta { wifi_only: job.wifi_only, name: Some(name), user_agent: ua.clone(), ..Default::default() };
+            let meta = Meta { wifi_only: job.wifi_only, name: Some(name), user_agent: ua.clone(), one_net, ..Default::default() };
             match self.add_uri(&s.url, conns, &add, meta) {
                 Ok(gid) => parts.push(JobPart { gid, file: PartFile { kind: s.kind.clone(), path, ext: s.ext.clone() } }),
                 Err(e) => {
