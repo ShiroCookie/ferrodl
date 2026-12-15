@@ -2,7 +2,7 @@ name: NewPipeExtractor-Update
 
 # Taeglich pruefen, ob es eine neuere NewPipeExtractor-Version gibt (YouTube aendert
 # oft etwas). Wenn ja: Abhaengigkeit + Patch-Version anheben, bauen, signieren und
-# als GitHub-Release veroeffentlichen (Obtainium holt es von dort).
+# als GitHub-Release veroeffentlichen (Tag = Version, z. B. 0.3.2) (Obtainium holt es von dort).
 # Schlaegt der Build fehl, gibt es kein Release, der Lauf wird rot angezeigt.
 
 on:

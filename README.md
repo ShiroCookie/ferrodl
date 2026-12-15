@@ -109,7 +109,10 @@ Dateien aus dem nativeLibraryDir aus, deshalb ist `extractNativeLibs=true` geset
 
 ### Einfach: GitHub Actions
 Der Workflow `.github/workflows/android.yml` baut bei jedem Push die APK (Artefakt *FerroDL-apk*).
-Ein im Web angelegtes Release bzw. ein Tag `v…` bekommt die signierte APK angehängt.
+**Releases entstehen automatisch:** Steht auf `main` eine Version in `Cargo.toml`, für die es noch
+kein Release gibt, wird nach erfolgreichem Build ein Release mit dieser Version als Tag (z. B. `0.3.2`)
+und der signierten APK veröffentlicht. Für ein neues Release also nur die Version anheben.
+Ein im Web angelegtes Release bzw. ein Tag `v…` bekommt die signierte APK ebenfalls angehängt.
 Für gleichbleibende Signatur (Updates per Obtainium ohne Neuinstallation) müssen die Secrets
 `KEYSTORE_B64` (base64 des Keystores) und `KEYSTORE_PASSWORD` gesetzt sein; ohne sie bricht ein Release-Build ab.
 
