@@ -115,6 +115,8 @@ pub struct Status {
     pub total: u64,
     pub done: u64,
     pub speed: u64,
+    /// Hinweis fuer die Karte, z. B. warum Multilink fuer diesen Download aus ist
+    pub note: Option<String>,
 }
 
 /// Merkt sich, welche Abschnitte fertig sind (Fortsetzen nach Abbruch/Neustart)
@@ -143,6 +145,7 @@ struct Shared {
     proxy_bad: AtomicBool,
     /// Verbindungsfehler ueber den Proxy; ab 3 wird direkt geladen
     proxy_errors: AtomicU64,
+    proxy_note: Mutex<Option<String>>,
     conns: usize,
     stop: AtomicBool,
     done_bytes: AtomicU64,
@@ -172,6 +175,7 @@ impl Download {
             proxy_required,
             proxy_bad: AtomicBool::new(false),
             proxy_errors: AtomicU64::new(0),
+            proxy_note: Mutex::new(None),
             conns: conns.clamp(1, 16),
             stop: AtomicBool::new(false),
             done_bytes: AtomicU64::new(0),
@@ -204,7 +208,8 @@ impl Download {
         }
         let state = s.state.lock().unwrap().clone();
         let speed = if state == State::Running { r.2 as u64 } else { 0 };
-        Status { state, total: s.total.load(Ordering::Relaxed), done, speed }
+        let note = s.proxy_note.lock().unwrap().clone();
+        Status { state, total: s.total.load(Ordering::Relaxed), done, speed, note }
     }
 
     /// Anhalten (Pause/Entfernen). Fertige Abschnitte bleiben gespeichert. Blockiert nicht:
@@ -233,11 +238,17 @@ struct Agents {
     direct: ureq::Agent,
 }
 
+/// Harte Zeitgrenzen je Anfrage (inkl. Proxy-Tunnel und TLS), damit nichts endlos haengt
+const PROBE_LIMIT: Duration = Duration::from_secs(20);
+const CHUNK_LIMIT_PROXY: Duration = Duration::from_secs(180);
+const CHUNK_LIMIT_DIRECT: Duration = Duration::from_secs(600);
+
 impl Agents {
-    fn new(s: &Shared) -> Agents {
-        let proxied = s.proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()).map(|p| agent(Some(p)));
+    fn new(s: &Shared, probe: bool) -> Agents {
+        let (lp, ld) = if probe { (PROBE_LIMIT, PROBE_LIMIT) } else { (CHUNK_LIMIT_PROXY, CHUNK_LIMIT_DIRECT) };
+        let proxied = s.proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()).map(|p| agent(Some(p), lp));
         // "direkt" = ohne Multilink, ein evtl. vom System gesetzter Proxy gilt weiter
-        Agents { proxied, direct: agent(ureq::Proxy::try_from_env()) }
+        Agents { proxied, direct: agent(ureq::Proxy::try_from_env(), ld) }
     }
 
     /// (Agent, ueber Proxy?)
@@ -250,9 +261,17 @@ impl Agents {
     }
 }
 
-fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
+/// Multilink fuer diesen Download abschalten (Grund wird auf der Karte gezeigt)
+fn proxy_off(s: &Shared, why: &str) {
+    if !s.proxy_bad.swap(true, Ordering::Relaxed) {
+        *s.proxy_note.lock().unwrap() = Some(format!("Multilink für dieses Video aus: {why}"));
+    }
+}
+
+fn agent(proxy: Option<ureq::Proxy>, limit: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(proxy)
+        .timeout_global(Some(limit))
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(30 * 60)))
@@ -280,7 +299,7 @@ fn get_range(agents: &Agents, s: &Shared, a: u64, b: u64) -> Result<(ureq::http:
             .map_err(|e| {
                 // Multilink-Weg klappt wiederholt nicht (z. B. Mobilfunk weg): direkt weiter
                 if via_proxy && !s.proxy_required && s.proxy_errors.fetch_add(1, Ordering::Relaxed) >= 2 {
-                    s.proxy_bad.store(true, Ordering::Relaxed);
+                    proxy_off(s, &format!("Verbindungsfehler ({e})"));
                 }
                 (format!("Verbindung: {e}"), false)
             })?;
@@ -306,7 +325,7 @@ fn get_range(agents: &Agents, s: &Shared, a: u64, b: u64) -> Result<(ureq::http:
             }
             // Ueber den Proxy (evtl. anderes Netz) abgelehnt: ab jetzt direkt versuchen
             403 if via_proxy && !s.proxy_required => {
-                s.proxy_bad.store(true, Ordering::Relaxed);
+                proxy_off(s, "YouTube lehnt das andere Netz ab");
                 return Err(("Anderes Netz abgelehnt, lade direkt weiter".into(), false));
             }
             // Link abgelaufen oder an andere IP gebunden -> neu aufloesen
@@ -374,10 +393,15 @@ fn save_progress(s: &Shared) {
 }
 
 fn run(s: &Arc<Shared>) -> Result<(), Fail> {
-    let agents = Agents::new(s);
-    // Gesamtgroesse (bei Ablehnung ueber den Proxy einmal direkt)
+    let agents = Agents::new(s, true);
+    // Gesamtgroesse. Klappt das ueber Multilink nicht (Fehler, Zeitueberschreitung, Ablehnung),
+    // laeuft dieser Download ohne Multilink.
+    let via_proxy = agents.proxied.is_some() && !s.proxy_required;
     let (resp, url) = match get_range(&agents, s, 0, 0) {
-        Err((_, false)) if s.proxy_bad.load(Ordering::Relaxed) => get_range(&agents, s, 0, 0)?,
+        Err((msg, false)) if via_proxy => {
+            proxy_off(s, &msg);
+            get_range(&agents, s, 0, 0)?
+        }
         r => r?,
     };
     let total = match (resp.status().as_u16(), content_range(&resp)) {
@@ -467,7 +491,7 @@ fn claim(s: &Shared) -> Option<usize> {
 }
 
 fn worker(s: &Shared, file: &File) -> Result<(), Fail> {
-    let agents = Agents::new(s);
+    let agents = Agents::new(s, false);
     let total = s.total.load(Ordering::Relaxed);
     while let Some(i) = claim(s) {
         let mut tries = 0;

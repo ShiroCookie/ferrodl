@@ -601,9 +601,15 @@ impl Manager {
                 let mut error = String::new();
                 let mut retry_text = None;
                 let mut wifi_wait = false;
+                let mut notes: Vec<String> = Vec::new();
                 for p in &j.parts {
                     match by_gid.get(&p.gid) {
                         Some(v) => {
+                            if let Some(n) = v["note"].as_str().filter(|n| !n.is_empty()) {
+                                if !notes.iter().any(|x| x == n) {
+                                    notes.push(n.to_string());
+                                }
+                            }
                             let t = num(&v["totalLength"]);
                             known &= t > 0;
                             total += t;
@@ -654,6 +660,9 @@ impl Manager {
                 row.state = state.into();
                 row.state_text = text;
                 row.error = error;
+                for n in notes {
+                    row.info = format!("{} · {n}", row.info);
+                }
                 if known && total > 0 {
                     row.progress = done as f32 / total as f32;
                     row.sizes = format!("{} / {}", human(done), human(total));

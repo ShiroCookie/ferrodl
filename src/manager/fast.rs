@@ -195,6 +195,7 @@ impl Manager {
                     || (0, 0, 0),
                     |s| (s.total, s.done, if s.state == State::Running { s.speed } else { 0 }),
                 );
+                let note = last.as_ref().and_then(|s| s.note.clone()).unwrap_or_default();
                 let state = last.map(|s| s.state);
                 let (status, msg) = if p.user_paused || p.wifi_paused {
                     ("paused", String::new())
@@ -220,6 +221,7 @@ impl Manager {
                     "downloadSpeed": speed.to_string(),
                     "errorCode": "",
                     "errorMessage": msg,
+                    "note": note,
                 });
                 (g.clone(), v)
             })
