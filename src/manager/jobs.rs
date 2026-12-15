@@ -582,6 +582,7 @@ impl Manager {
                 row.state_text = "Fertig".into();
                 row.progress = 1.0;
                 if let Some(d) = &j.dest {
+                    row.path = d.display().to_string();
                     row.sizes = std::fs::metadata(d).map(|m| human(m.len())).unwrap_or_default();
                     row.info = d.display().to_string();
                 }

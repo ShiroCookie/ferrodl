@@ -1,6 +1,6 @@
 [package]
 name = "ferrodl"
-version = "0.3.3"
+version = "0.3.4"
 license = "GPL-3.0-or-later"
 edition = "2021"
 description = "Einfacher Download-Manager fuer Android (aria2c als Engine)"

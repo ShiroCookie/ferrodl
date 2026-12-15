@@ -5,7 +5,11 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
+import android.widget.Toast;
+import java.io.File;
 import android.os.Build;
 import android.os.Bundle;
 
@@ -147,5 +151,33 @@ public class MainActivity extends NativeActivity {
             }
         });
         return true;
+    }
+
+    /**
+     * Aus Rust: fertigen Download mit einer passenden App oeffnen (z. B. mpv).
+     * Rueckgabe: null bei Erfolg, sonst Fehlertext.
+     */
+    public static String openFile(String path) {
+        final MainActivity a = current;
+        if (a == null) return "App ist nicht im Vordergrund";
+        File f = new File(path);
+        if (!f.isFile()) return "Datei nicht gefunden: " + path;
+        final Uri uri = FileProvider.allow(a, f);
+        if (uri == null) return "Datei kann nicht geöffnet werden";
+        final String mime = FileProvider.mimeOf(f.getName());
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Intent v = new Intent(Intent.ACTION_VIEW);
+                v.setDataAndType(uri, mime);
+                v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    a.startActivity(v);
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(a, "Keine App zum Öffnen gefunden (" + mime + ")", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        return null;
     }
 }

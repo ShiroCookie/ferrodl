@@ -105,6 +105,7 @@ fn to_item(r: manager::Row) -> DownloadItem {
         url: r.url.into(),
         links: r.links.into(),
         mobile_share: r.mobile_share,
+        path: r.path.into(),
     }
 }
 
@@ -258,6 +259,18 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             }
             if let Some(ui) = weak.upgrade() {
                 ui.set_message(format!("Link: {url}").into());
+            }
+        }
+    });
+    ui.on_open_file({
+        let weak = ui.as_weak();
+        move |path| {
+            #[cfg(target_os = "android")]
+            let r = android_share::open_file(&path);
+            #[cfg(not(target_os = "android"))]
+            let r: Result<(), String> = Err(format!("Datei: {path}"));
+            if let (Err(e), Some(ui)) = (r, weak.upgrade()) {
+                ui.set_message(e.into());
             }
         }
     });

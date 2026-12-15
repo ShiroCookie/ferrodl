@@ -35,6 +35,13 @@
             </intent-filter>
         </activity>
 
+        <!-- "Oeffnen": gibt nur vom Nutzer gewaehlte Downloads lesend an andere Apps -->
+        <provider
+            android:name=".FileProvider"
+            android:authorities="dev.ferrodl.app.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"

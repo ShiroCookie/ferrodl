@@ -18,6 +18,8 @@ export struct DownloadItem {
     eta: string,
     info: string,
     error: string,
+    // fertige Datei zum Oeffnen, leer = keine
+    path: string,
 }
 
 /// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
@@ -188,6 +190,7 @@ component DownloadCard inherits Rectangle {
     callback retry();
     callback remove();
     callback share();
+    callback open();
     callback move(int);
 
     property <color> state-color: item.state == "complete" ? Theme.success
@@ -301,6 +304,12 @@ component DownloadCard inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
+            if item.path != "" : PillButton {
+                compact: true;
+                text: "Öffnen";
+                kind: "filled";
+                clicked => { root.open(); }
+            }
             if item.url != "" : PillButton {
                 compact: true;
                 text: "Teilen";
@@ -499,6 +508,7 @@ export component AppWindow inherits Window {
     callback retry(string);
     callback remove(string, bool);
     callback share(string);
+    callback open-file(string);
     callback pause-all();
     callback resume-all();
     callback clear-finished();
@@ -698,6 +708,7 @@ export component AppWindow inherits Window {
                         retry => { root.retry(item.id); }
                         remove => { root.remove-id = item.id; }
                         share => { root.share(item.url); }
+                        open => { root.open-file(item.path); }
                         move(how) => { root.move(item.id, how); }
                     }
                 }

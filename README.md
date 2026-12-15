@@ -84,6 +84,9 @@ per JSON-RPC gesteuert.
   hinzufügen“ mit dem Link, Begleittext wird herausgefiltert). Jeder Download hat einen „Teilen“-Knopf
   für seinen Link.
 - **Grundfarbe** wählbar (10 Vorgaben + Farbtonregler), Standard Grün; Hell-/Dunkelmodus folgt dem System.
+- **Öffnen:** Fertige Downloads und Videos haben einen „Öffnen“-Knopf; Android fragt, mit welcher App
+  (z. B. mpv). Dafür gibt FerroDL genau diese Datei lesend frei (eigener, nicht exportierter
+  Datei-Anbieter, nur vom Nutzer gewählte Dateien, nie interne App-Daten).
 - Liste mit Fortschritt, Geschwindigkeit, Restzeit, aktiven Verbindungen; Pause/Fortsetzen,
   Wiederholen, Entfernen (optional mit Datei), alle pausieren/fortsetzen, Fertige leeren.
 - Mehrere Links auf einmal (durch Leerzeichen getrennt), „Einfügen“-Knopf.

@@ -130,6 +130,8 @@ pub struct Row {
     pub eta: String,
     pub info: String,
     pub error: String,
+    /// fertige Datei zum Oeffnen (leer = nichts zu oeffnen)
+    pub path: String,
 }
 
 pub struct Snapshot {
@@ -1075,7 +1077,9 @@ impl Manager {
         };
         let url = v["files"][0]["uris"][0]["uri"].as_str().unwrap_or_default().to_string();
         let (links, mobile_share) = self.link_split(&gid, status == "active");
-        Row { id: gid, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error }
+        // Oeffnen: nur fertige Einzeldateien (Torrents haben einen Ordner)
+        let open_path = if status == "complete" && v["bittorrent"].is_null() { path.to_string() } else { String::new() };
+        Row { id: gid, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error, path: open_path }
     }
 }
 
