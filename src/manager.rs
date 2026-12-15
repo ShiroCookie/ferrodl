@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod fast;
 mod jobs;
 use jobs::VideoJob;
 
@@ -186,6 +187,8 @@ pub struct Manager {
     net: NetState,
     /// Video-Downloads (je Video eine Karte, Teil-Streams laufen als normale aria2-Downloads)
     jobs: Vec<VideoJob>,
+    /// Video-Teile des eigenen Abschnitts-Downloaders (YouTube), gid -> Teil
+    fast: HashMap<String, fast::FastPart>,
 }
 
 impl Manager {
@@ -223,6 +226,7 @@ impl Manager {
             retry: HashMap::new(),
             net: NetState { available: true, wifi: true },
             jobs: Vec::new(),
+            fast: HashMap::new(),
         }
     }
 
@@ -280,6 +284,7 @@ impl Manager {
     /// Globale aria2-Optionen aus den Einstellungen
     fn apply_global(&self) -> Result<(), String> {
         let limit = if self.settings.speed_limit == 0 { "0".to_string() } else { self.settings.speed_limit.to_string() };
+        crate::chunked::set_limit(self.settings.speed_limit);
         self.aria.call(
             "aria2.changeGlobalOption",
             vec![json!({
@@ -452,11 +457,13 @@ impl Manager {
                 self.aria.call("aria2.changePosition", vec![json!(gid), json!(pos), json!(mode)])?;
             }
             Cmd::PauseAll => {
+                self.fast_pause_all(true);
                 self.aria.call("aria2.pauseAll", vec![])?;
                 self.meta.values_mut().for_each(|m| m.wifi_paused = false);
                 self.save_meta();
             }
             Cmd::ResumeAll => {
+                self.fast_pause_all(false);
                 self.aria.call("aria2.unpauseAll", vec![])?;
             }
             Cmd::Retry(gid) => {
@@ -856,9 +863,11 @@ impl Manager {
         self.update_dl_rates(&all);
         // Video-Teile nicht einzeln zeigen, sondern je Video eine Karte
         let parts = self.part_gids();
+        self.fast_tick();
         let by_gid: HashMap<String, Value> = all
             .iter()
             .filter_map(|v| Some((v["gid"].as_str()?.to_string(), (*v).clone())))
+            .chain(self.fast_values())
             .filter(|(g, _)| parts.contains(g))
             .collect();
         let (job_top, job_done) = self.update_jobs(&by_gid);
@@ -872,7 +881,7 @@ impl Manager {
 
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
             Ok(g) => {
-                let speed = num(&g["downloadSpeed"]);
+                let speed = num(&g["downloadSpeed"]) + self.fast_activity().1;
                 let mut t = format!(
                     "↓ {}/s · {} aktiv · {} wartend",
                     human(speed),
@@ -901,7 +910,9 @@ impl Manager {
             + self.meta.values().filter(|m| m.wifi_paused).count()
             + self.retry.len()
             // Video wird aufgeloest oder nachbearbeitet
-            + self.jobs_busy();
+            + self.jobs_busy()
+            // eigener Abschnitts-Downloader (YouTube)
+            + self.fast_activity().0;
         self.service_text = global.clone();
         self.report_service(false);
         let multilink = self.multilink_status();

@@ -1,4 +1,5 @@
 pub mod aria2;
+pub mod chunked;
 pub mod manager;
 pub mod multilink;
 #[cfg(target_os = "android")]

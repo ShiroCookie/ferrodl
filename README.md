@@ -16,7 +16,12 @@ per JSON-RPC gesteuert.
   Andere Links bleiben normale Downloads.
 - **Qualität** (Einstellungen): Beste / 2160p / 1440p / 1080p / 720p / 480p / Audio (Original) / Audio MP3.
   Getrennte Bild- und Tonspuren werden beide geladen, eine Karte zeigt den gemeinsamen Fortschritt.
-  YouTube lädt mit mehreren Verbindungen (höchstens 8), die alle über dasselbe Netz laufen, weil die Links an die IP gebunden sind. Eine einzelne lange Anfrage drosselt YouTube auf wenige MB/s.
+  YouTube lädt FerroDLs eigener Abschnitts-Downloader (`src/chunked.rs`): bis zu 8 Verbindungen holen
+  nacheinander 10-MB-Abschnitte (gemessen ~100 MB/s statt ~3 MB/s mit einer langen Anfrage). Er lädt nur
+  per https von YouTube-Videoservern (auch bei Umleitungen), prüft jede Antwort auf den angefragten Bereich
+  und führt nichts aus. Fortsetzen nach Abbruch, Pause, Nur-WLAN, Tempolimit und automatische Wiederholung
+  gelten auch hier. Mit Multilink nutzt er auch Mobilfunk; lehnt YouTube das andere Netz ab (die Links sind
+  an die IP gebunden), lädt er direkt weiter. Abgelaufene Links werden automatisch erneuert.
 - **SponsorBlock:** Segmente werden über die
   [SponsorBlock-API](https://sponsor.ajay.app) abgefragt (nur ein Hash-Präfix der Video-ID verlässt das Gerät)
   und mit ffmpeg **ohne Neukodierung** (`-c copy`) aus der Datei geschnitten. Pro Kategorie einstellbar:
@@ -94,6 +99,7 @@ per JSON-RPC gesteuert.
 | `src/probe.rs` | Range-Erkennung |
 | `src/manager.rs` | Worker-Thread: Befehle, Polling, Fallback-Logik, Multilink-Umschalten |
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
+| `src/chunked.rs` | Abschnitts-Downloader für YouTube (Sicherheitsregeln oben in der Datei) |
 | `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt, Statistik |
 | `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
 | `src/lib.rs` | UI-Anbindung, Einstellungen, `android_main` |

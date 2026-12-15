@@ -1,6 +1,7 @@
-//! Video-Downloads im Manager: ein Video = eine Karte. Die Streams (Bild, Ton) laufen als
-//! normale aria2-Downloads in einem versteckten Arbeitsordner (Pause, Nur WLAN, automatische
-//! Wiederholung gelten also auch hier); sind alle fertig, schneidet und fuegt ffmpeg zusammen.
+//! Video-Downloads im Manager: ein Video = eine Karte. Die Streams (Bild, Ton) laufen in einem
+//! versteckten Arbeitsordner, YouTube ueber den eigenen Abschnitts-Downloader (siehe fast.rs),
+//! alles andere als normale aria2-Downloads; sind alle fertig, schneidet und fuegt ffmpeg zusammen.
+use super::fast::{self, is_fast};
 use super::{fmt_eta, human, new_gid, num, url_name, AddOpts, Cmd, Manager, Meta, Row};
 use crate::probe::free_name_except;
 use crate::video::{self, PartFile, Quality, Stats, VideoInfo};
@@ -29,6 +30,9 @@ pub(super) enum JobState {
 pub(super) struct JobPart {
     gid: String,
     file: PartFile,
+    /// eigener Abschnitts-Downloader: (Link, User-Agent), sonst aria2
+    #[serde(default)]
+    fast: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -94,7 +98,44 @@ impl Manager {
                 JobState::Processing(_) => self.jobs[i].state = JobState::Downloading,
                 _ => {}
             }
+            // Teile des eigenen Downloaders weiterladen (aria2 setzt seine selbst fort)
+            if self.jobs[i].state == JobState::Downloading {
+                let wifi_only = self.jobs[i].wifi_only;
+                let conns = self.fast_conns();
+                for p in self.jobs[i].parts.clone() {
+                    if let Some((url, ua)) = &p.fast {
+                        if !Self::part_done_on_disk(&p) {
+                            self.fast_start(&p.gid, url, ua, &p.file.path, conns, wifi_only);
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /// Verbindungen fuer YouTube: wie eingestellt, hoechstens 8 (sonst antwortet YouTube mit 429)
+    fn fast_conns(&self) -> usize {
+        self.settings.max_connections.clamp(2, 8) as usize
+    }
+
+    /// Teil-Download anhalten und vergessen (aria2 oder eigener Downloader)
+    fn stop_part(&mut self, gid: &str) {
+        if is_fast(gid) {
+            self.fast_remove(gid);
+        } else if let Ok(st) = self.aria.call("aria2.tellStatus", vec![json!(gid), json!(["status"])]) {
+            if matches!(st["status"].as_str(), Some("active" | "waiting" | "paused")) {
+                let _ = self.aria.call("aria2.forceRemove", vec![json!(gid)]);
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let s = self.aria.call("aria2.tellStatus", vec![json!(gid), json!(["status"])]);
+                    if s.map(|s| s["status"] == "removed").unwrap_or(true) {
+                        break;
+                    }
+                }
+            }
+            let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(gid)]);
+        }
+        self.drop_gid(gid);
     }
 
     pub(super) fn job_index(&self, key: &str) -> Option<usize> {
@@ -179,15 +220,14 @@ impl Manager {
         std::fs::create_dir_all(&work).map_err(|e| format!("Ordner {} nicht nutzbar: {e}", work.display()))?;
         // Galerie/Player sollen die Teil-Dateien nicht einsammeln
         let _ = std::fs::write(work.join(".nomedia"), b"");
-        // YouTube drosselt eine lange Einzelanfrage (gemessen ~3 MB/s gegen ~14 MB/s in
-        // Abschnitten). Mehrere Verbindungen = mehrere begrenzte Range-Anfragen, wie bei yt-dlp.
-        // Hoechstens 8, damit YouTube nicht mit 429 antwortet.
+        // YouTube drosselt lange Einzelanfragen: dort laedt der eigene Abschnitts-Downloader
+        // (crate::chunked). Fallback aria2 mit mehreren Verbindungen auf einem Netz (die
+        // Links sind an die IP des Abrufs gebunden).
         let conns = if info.is_youtube() {
             self.settings.max_connections.clamp(2, 8)
         } else {
             self.settings.max_connections.clamp(1, 16)
         };
-        // YouTube-Links enthalten die IP des Abrufs: alle Verbindungen ueber dasselbe Netz
         let one_net = info.is_youtube();
         let ua = (!info.user_agent.is_empty()).then(|| info.user_agent.clone());
         let id: String = info.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
@@ -196,20 +236,7 @@ impl Manager {
         // wenn Format gleich bleibt (dann setzt aria2 fort)
         let mut keep_files = HashSet::new();
         for p in &job.parts {
-            if let Ok(st) = self.aria.call("aria2.tellStatus", vec![json!(p.gid), json!(["status"])]) {
-                if matches!(st["status"].as_str(), Some("active" | "waiting" | "paused")) {
-                    let _ = self.aria.call("aria2.forceRemove", vec![json!(p.gid)]);
-                    for _ in 0..20 {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        let s = self.aria.call("aria2.tellStatus", vec![json!(p.gid), json!(["status"])]);
-                        if s.map(|s| s["status"] == "removed").unwrap_or(true) {
-                            break;
-                        }
-                    }
-                }
-                let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(p.gid)]);
-            }
-            self.drop_gid(&p.gid);
+            self.stop_part(&p.gid);
             if info.streams.iter().any(|s| s.kind == p.file.kind && s.ext == p.file.ext) {
                 keep_files.insert(p.file.path.clone());
             } else {
@@ -221,6 +248,20 @@ impl Manager {
         for s in &info.streams {
             let name = format!("{id}-{key}.{}.{}", s.kind, s.ext);
             let path = work.join(&name);
+            if info.is_youtube() && crate::chunked::allowed(&s.url) {
+                if !keep_files.contains(&path) {
+                    remove_part_files(&path);
+                }
+                let gid = format!("x{}", new_gid());
+                let ua = ua.clone().unwrap_or_default();
+                self.fast_start(&gid, &s.url, &ua, &path, self.fast_conns(), job.wifi_only);
+                parts.push(JobPart {
+                    gid,
+                    file: PartFile { kind: s.kind.clone(), path, ext: s.ext.clone() },
+                    fast: Some((s.url.clone(), ua)),
+                });
+                continue;
+            }
             let add = AddOpts {
                 out: Some(name.clone()),
                 dir: Some(work.clone()),
@@ -231,7 +272,7 @@ impl Manager {
             };
             let meta = Meta { wifi_only: job.wifi_only, name: Some(name), user_agent: ua.clone(), one_net, ..Default::default() };
             match self.add_uri(&s.url, conns, &add, meta) {
-                Ok(gid) => parts.push(JobPart { gid, file: PartFile { kind: s.kind.clone(), path, ext: s.ext.clone() } }),
+                Ok(gid) => parts.push(JobPart { gid, file: PartFile { kind: s.kind.clone(), path, ext: s.ext.clone() }, fast: None }),
                 Err(e) => {
                     self.jobs[i].state = JobState::Failed(format!("Download nicht startbar: {e}"));
                     self.jobs[i].parts = parts;
@@ -281,6 +322,10 @@ impl Manager {
         match cmd {
             Cmd::Pause(_) => {
                 for g in &gids {
+                    if is_fast(g) {
+                        self.fast_pause(g);
+                        continue;
+                    }
                     let _ = self.aria.call("aria2.pause", vec![json!(g)]);
                     if let Some(m) = self.meta.get_mut(g) {
                         m.wifi_paused = false;
@@ -291,19 +336,27 @@ impl Manager {
             Cmd::Resume(_) => {
                 if self.jobs[i].wifi_only && !self.net.wifi {
                     for g in &gids {
-                        self.meta_mut(g).wifi_paused = true;
+                        if is_fast(g) {
+                            self.fast_resume(g);
+                        } else {
+                            self.meta_mut(g).wifi_paused = true;
+                        }
                     }
                     self.save_meta();
                     return Err("Kein WLAN – dieses Video lädt automatisch weiter, sobald WLAN da ist.".into());
                 }
                 for g in &gids {
-                    let _ = self.aria.call("aria2.unpause", vec![json!(g)]);
+                    if is_fast(g) {
+                        self.fast_resume(g);
+                    } else {
+                        let _ = self.aria.call("aria2.unpause", vec![json!(g)]);
+                    }
                 }
             }
             Cmd::Move(_, how) => {
                 let (pos, mode) = if how == 0 { (0, "POS_SET") } else { (how, "POS_CUR") };
                 // bei "nach vorn" den letzten Teil zuerst verschieben, damit die Reihenfolge bleibt
-                for g in gids.iter().rev() {
+                for g in gids.iter().rev().filter(|g| !is_fast(g)) {
                     let _ = self.aria.call("aria2.changePosition", vec![json!(g), json!(pos), json!(mode)]);
                 }
             }
@@ -324,6 +377,12 @@ impl Manager {
             Cmd::Remove(_, delete) => {
                 let job = self.jobs.remove(i);
                 for p in &job.parts {
+                    if is_fast(&p.gid) {
+                        self.fast_remove(&p.gid);
+                        self.drop_gid(&p.gid);
+                        remove_part_files(&p.file.path);
+                        continue;
+                    }
                     match self.aria.call("aria2.tellStatus", vec![json!(p.gid), json!(super::KEYS)]) {
                         Ok(st) if matches!(st["status"].as_str(), Some("active" | "waiting" | "paused")) => {
                             let _ = self.aria.call("aria2.forceRemove", vec![json!(p.gid)]);
@@ -362,7 +421,7 @@ impl Manager {
     /// Teil fertig? Auch wenn aria2 ihn nach einem Neustart nicht mehr kennt (fertige
     /// Downloads stehen nicht in der Session): Datei da und keine .aria2-Steuerdatei.
     fn part_done_on_disk(p: &JobPart) -> bool {
-        p.file.path.exists() && !ctrl_file(&p.file.path).exists()
+        fast::done_on_disk(&p.file.path) && !ctrl_file(&p.file.path).exists()
     }
 
     fn parts_complete(&self, i: usize) -> bool {
@@ -439,6 +498,9 @@ impl Manager {
                 cleanup_work_dir(&self.jobs[i]);
                 let parts = std::mem::take(&mut self.jobs[i].parts);
                 for part in &parts {
+                    if is_fast(&part.gid) {
+                        self.fast_remove(&part.gid);
+                    }
                     let _ = self.aria.call("aria2.removeDownloadResult", vec![json!(part.gid)]);
                     self.drop_gid(&part.gid);
                     remove_part_files(&part.file.path);
@@ -549,11 +611,11 @@ impl Manager {
                             speed += num(&v["downloadSpeed"]);
                             let st = v["status"].as_str().unwrap_or("").to_string();
                             if st == "error" && error.is_empty() {
-                                error = format!(
-                                    "Fehler {}: {}",
-                                    v["errorCode"].as_str().unwrap_or("?"),
-                                    v["errorMessage"].as_str().unwrap_or("")
-                                );
+                                let msg = v["errorMessage"].as_str().unwrap_or("");
+                                error = match v["errorCode"].as_str().filter(|c| !c.is_empty()) {
+                                    Some(code) => format!("Fehler {code}: {msg}"),
+                                    None => msg.to_string(),
+                                };
                                 if let Some(due) = self.retry.get(&p.gid) {
                                     retry_text = Some(if !self.net.available {
                                         "Wartet auf Netz".to_string()
@@ -617,6 +679,9 @@ fn ctrl_file(p: &Path) -> PathBuf {
 fn remove_part_files(p: &Path) {
     let _ = std::fs::remove_file(p);
     let _ = std::fs::remove_file(ctrl_file(p));
+    let chunks = crate::chunked::state_file(p);
+    let _ = std::fs::remove_file(format!("{}.tmp", chunks.display()));
+    let _ = std::fs::remove_file(chunks);
 }
 
 /// Arbeitsordner des Jobs entfernen; den gemeinsamen .ferrodl-Ordner nur, wenn er leer ist
