@@ -90,8 +90,36 @@ fn random_secret() -> String {
     s
 }
 
+thread_local! {
+    /// Im Auswahlmodus markierte Karten (nur UI-Thread)
+    static SELECTED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
+/// Markierungen in die Liste uebernehmen, verschwundene Eintraege vergessen, Anzahl setzen
+fn refresh_selection(ui: &AppWindow) {
+    let rows = ui.get_downloads();
+    let Some(model) = rows.as_any().downcast_ref::<VecModel<DownloadItem>>() else { return };
+    let ids: std::collections::HashSet<String> = model.iter().map(|it| it.id.to_string()).collect();
+    let count = SELECTED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.retain(|id| ids.contains(id));
+        for i in 0..model.row_count() {
+            if let Some(mut it) = model.row_data(i) {
+                let sel = s.contains(it.id.as_str());
+                if it.selected != sel {
+                    it.selected = sel;
+                    model.set_row_data(i, it);
+                }
+            }
+        }
+        s.len()
+    });
+    ui.set_selected_count(count as i32);
+}
+
 fn to_item(r: manager::Row) -> DownloadItem {
     DownloadItem {
+        selected: SELECTED.with(|s| s.borrow().contains(&r.id)),
         id: r.id.into(),
         name: r.name.into(),
         state: r.state.into(),
@@ -202,6 +230,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                         } else {
                             model.set_vec(items);
                         }
+                        refresh_selection(&ui);
                     });
                 }
             };
@@ -230,6 +259,50 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_resume({ let s = send.clone(); move |g| s(Cmd::Resume(g.to_string())) });
     ui.on_retry({ let s = send.clone(); move |g| s(Cmd::Retry(g.to_string())) });
     ui.on_remove({ let s = send.clone(); move |g, del| s(Cmd::Remove(g.to_string(), del)) });
+    ui.on_toggle_select({
+        let weak = ui.as_weak();
+        move |id| {
+            SELECTED.with(|s| {
+                let mut s = s.borrow_mut();
+                if !s.remove(id.as_str()) {
+                    s.insert(id.to_string());
+                }
+            });
+            if let Some(ui) = weak.upgrade() {
+                refresh_selection(&ui);
+            }
+        }
+    });
+    ui.on_select_where({
+        let weak = ui.as_weak();
+        move |mode| {
+            let Some(ui) = weak.upgrade() else { return };
+            let rows = ui.get_downloads();
+            SELECTED.with(|s| {
+                let mut s = s.borrow_mut();
+                s.clear();
+                for it in rows.iter() {
+                    if mode == 1 || (mode == 2 && it.state == "complete") {
+                        s.insert(it.id.to_string());
+                    }
+                }
+            });
+            refresh_selection(&ui);
+        }
+    });
+    ui.on_remove_selected({
+        let s = send.clone();
+        let weak = ui.as_weak();
+        move |del| {
+            let ids: Vec<String> = SELECTED.with(|sel| sel.borrow_mut().drain().collect());
+            for id in ids {
+                s(Cmd::Remove(id, del));
+            }
+            if let Some(ui) = weak.upgrade() {
+                refresh_selection(&ui);
+            }
+        }
+    });
     ui.on_pause_all({ let s = send.clone(); move || s(Cmd::PauseAll) });
     ui.on_resume_all({ let s = send.clone(); move || s(Cmd::ResumeAll) });
     ui.on_clear_finished({ let s = send.clone(); move || s(Cmd::ClearFinished) });

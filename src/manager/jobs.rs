@@ -54,6 +54,9 @@ pub(super) struct VideoJob {
     note: String,
     #[serde(default)]
     refreshes: u32,
+    /// fertig seit (Unix-Sekunden), zum Sortieren mit dem Verlauf
+    #[serde(default)]
+    finished: u64,
 }
 
 /// Ergebnis des Nachbearbeitungs-Threads
@@ -179,6 +182,7 @@ impl Manager {
                 dest: None,
                 note: String::new(),
                 refreshes: 0,
+                finished: 0,
             },
         );
         self.save_jobs();
@@ -521,6 +525,7 @@ impl Manager {
                 j.dest = Some(p.path);
                 j.note = p.note;
                 j.state = JobState::Done;
+                j.finished = super::history::now_secs();
             }
             Err(e) => self.jobs[i].state = JobState::Failed(format!("Nachbearbeitung fehlgeschlagen: {e}")),
         }
@@ -529,7 +534,7 @@ impl Manager {
 
     /// Karten fuer die Videos; fertige Teile loesen die Nachbearbeitung aus.
     /// Rueckgabe: (laufende Videos oben, fertige unten)
-    pub(super) fn update_jobs(&mut self, by_gid: &HashMap<String, Value>) -> (Vec<Row>, Vec<Row>) {
+    pub(super) fn update_jobs(&mut self, by_gid: &HashMap<String, Value>) -> (Vec<Row>, Vec<(u64, Row)>) {
         let ready: Vec<usize> = (0..self.jobs.len())
             .filter(|&i| {
                 let j = &self.jobs[i];
@@ -547,7 +552,7 @@ impl Manager {
         for j in &self.jobs {
             let row = self.job_row(j, by_gid);
             if matches!(j.state, JobState::Done) {
-                done.push(row);
+                done.push((j.finished, row));
             } else {
                 top.push(row);
             }

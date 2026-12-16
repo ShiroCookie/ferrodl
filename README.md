@@ -89,8 +89,12 @@ per JSON-RPC gesteuert.
   Datei-Anbieter, nur vom Nutzer gewählte Dateien, nie interne App-Daten).
   „Ordner“ zeigt den Speicherort im Dateimanager (Ordner-Link des Android-Speichers, sonst
   `resource/folder`; nur im gemeinsamen Speicher, nicht in `Android/data`).
+- **Verlauf:** Fertige Downloads bleiben über Neustarts in der Liste (`history.json`, höchstens 500,
+  neueste oben, zusammen mit fertigen Videos). „Datei nicht mehr vorhanden“, wenn sie gelöscht wurde.
+- **Auswählen:** Karten markieren (einzeln, „Alle“ oder „Fertige“) und gemeinsam entfernen, auf Wunsch
+  mit Dateien. Laufende Downloads werden dabei abgebrochen.
 - Liste mit Fortschritt, Geschwindigkeit, Restzeit, aktiven Verbindungen; Pause/Fortsetzen,
-  Wiederholen, Entfernen (optional mit Datei), alle pausieren/fortsetzen, Fertige leeren.
+  Wiederholen, Entfernen (optional mit Datei), alle pausieren/fortsetzen.
 - Mehrere Links auf einmal (durch Leerzeichen getrennt), „Einfügen“-Knopf.
 - Downloads überleben einen App-Neustart (aria2-Session, alle 10 s gespeichert).
 - Ziel: `/storage/emulated/0/Download/FerroDL` (Android 11+ erlaubt das ohne Berechtigung),

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 fn main() {
     let base = std::env::temp_dir().join("ferrodl-headless");
-    let _ = std::fs::remove_dir_all(&base);
+    if std::env::var_os("KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(&base);
+    }
     ferrodl::install_tls_provider();
     let aria = aria2::Aria2::start(aria2::LaunchConfig {
         binary: "aria2c".into(),

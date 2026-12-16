@@ -20,6 +20,8 @@ export struct DownloadItem {
     error: string,
     // fertige Datei zum Oeffnen, leer = keine
     path: string,
+    // im Auswahlmodus markiert
+    selected: bool,
 }
 
 /// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
@@ -185,6 +187,9 @@ component Bar inherits Rectangle {
 
 component DownloadCard inherits Rectangle {
     in property <DownloadItem> item;
+    // Auswahlmodus: Tipp auf die Karte markiert sie, Knoepfe sind ausgeblendet
+    in property <bool> select-mode;
+    callback toggle();
     callback pause();
     callback resume();
     callback retry();
@@ -199,21 +204,42 @@ component DownloadCard inherits Rectangle {
         : item.state == "paused" ? #9a9a9a
         : Theme.accent;
 
-    background: Theme.surface;
+    background: root.select-mode && item.selected ? Theme.tonal : Theme.surface;
     border-radius: 14px;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: root.select-mode && item.selected ? 2px : 1px;
+    border-color: root.select-mode && item.selected ? Theme.accent : Theme.border;
 
     VerticalLayout {
         padding: 12px;
         spacing: 6px;
 
-        Text {
-            text: item.name;
-            font-size: 15px;
-            font-weight: 600;
-            wrap: word-wrap;
-            color: Palette.control-foreground;
+        HorizontalLayout {
+            spacing: 10px;
+            if root.select-mode : VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: item.selected ? Theme.accent : Palette.control-foreground.with-alpha(0.5);
+                    background: item.selected ? Theme.accent : transparent;
+                    Text {
+                        text: item.selected ? "✓" : "";
+                        color: Theme.on-accent;
+                        font-size: 14px;
+                        font-weight: 700;
+                    }
+                }
+            }
+            Text {
+                text: item.name;
+                font-size: 15px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                color: Palette.control-foreground;
+            }
         }
         Bar {
             value: item.progress;
@@ -277,7 +303,7 @@ component DownloadCard inherits Rectangle {
             color: Theme.danger;
             wrap: word-wrap;
         }
-        if item.state == "waiting" || item.state == "paused" : HorizontalLayout {
+        if !root.select-mode && (item.state == "waiting" || item.state == "paused") : HorizontalLayout {
             spacing: 8px;
             Text {
                 text: "Warteschlange";
@@ -302,7 +328,7 @@ component DownloadCard inherits Rectangle {
                 clicked => { root.move(1); }
             }
         }
-        if item.path != "" : HorizontalLayout {
+        if !root.select-mode && item.path != "" : HorizontalLayout {
             spacing: 8px;
             alignment: end;
             PillButton {
@@ -317,7 +343,7 @@ component DownloadCard inherits Rectangle {
                 clicked => { root.folder(); }
             }
         }
-        HorizontalLayout {
+        if !root.select-mode : HorizontalLayout {
             spacing: 8px;
             alignment: end;
             if item.url != "" : PillButton {
@@ -349,6 +375,9 @@ component DownloadCard inherits Rectangle {
                 clicked => { root.remove(); }
             }
         }
+    }
+    if root.select-mode : TouchArea {
+        clicked => { root.toggle(); }
     }
 }
 
@@ -519,6 +548,13 @@ export component AppWindow inherits Window {
     callback remove(string, bool);
     callback share(string);
     callback open-file(string);
+    // ---- Auswahl
+    in-out property <bool> select-mode;
+    in property <int> selected-count;
+    callback toggle-select(string);
+    // 0 = keine, 1 = alle, 2 = fertige
+    callback select-where(int);
+    callback remove-selected(bool);
     callback open-folder(string);
     callback pause-all();
     callback resume-all();
@@ -679,20 +715,46 @@ export component AppWindow inherits Window {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 8px;
-                PillButton {
+                if !root.select-mode : PillButton {
                     compact: true;
                     text: "Alle pausieren";
                     clicked => { root.pause-all(); }
                 }
-                PillButton {
+                if !root.select-mode : PillButton {
                     compact: true;
                     text: "Alle fortsetzen";
                     clicked => { root.resume-all(); }
                 }
-                PillButton {
+                if !root.select-mode : PillButton {
                     compact: true;
-                    text: "Fertige leeren";
-                    clicked => { root.clear-finished(); }
+                    text: "Auswählen";
+                    enabled: root.downloads.length > 0;
+                    clicked => { root.select-mode = true; }
+                }
+                if root.select-mode : PillButton {
+                    compact: true;
+                    text: "Alle";
+                    clicked => { root.select-where(root.selected-count == root.downloads.length ? 0 : 1); }
+                }
+                if root.select-mode : PillButton {
+                    compact: true;
+                    text: "Fertige";
+                    clicked => { root.select-where(2); }
+                }
+                if root.select-mode : PillButton {
+                    compact: true;
+                    kind: "danger";
+                    text: "Löschen (\{root.selected-count})";
+                    enabled: root.selected-count > 0;
+                    clicked => { root.remove-id = "*"; }
+                }
+                if root.select-mode : PillButton {
+                    compact: true;
+                    text: "✕";
+                    clicked => {
+                        root.select-where(0);
+                        root.select-mode = false;
+                    }
                 }
                 Rectangle { }
             }
@@ -714,6 +776,8 @@ export component AppWindow inherits Window {
                     padding-bottom: 10px;
                     DownloadCard {
                         item: item;
+                        select-mode: root.select-mode;
+                        toggle => { root.toggle-select(item.id); }
                         pause => { root.pause(item.id); }
                         resume => { root.resume(item.id); }
                         retry => { root.retry(item.id); }
@@ -1176,13 +1240,13 @@ export component AppWindow inherits Window {
                 padding: 20px;
                 spacing: 12px;
                 Text {
-                    text: "Download entfernen?";
+                    text: root.remove-id != "*" ? "Download entfernen?" : root.selected-count == 1 ? "1 Eintrag entfernen?" : "\{root.selected-count} Einträge entfernen?";
                     font-size: 18px;
                     font-weight: 700;
                     color: Palette.foreground;
                 }
                 Text {
-                    text: "Soll auch die (Teil-)Datei gelöscht werden?";
+                    text: root.remove-id == "*" ? "Laufende Downloads werden abgebrochen. Sollen auch die (Teil-)Dateien gelöscht werden?" : "Soll auch die (Teil-)Datei gelöscht werden?";
                     wrap: word-wrap;
                     color: Palette.foreground;
                 }
@@ -1190,15 +1254,25 @@ export component AppWindow inherits Window {
                     text: "Nur aus Liste entfernen";
                     kind: "tonal";
                     clicked => {
-                        root.remove(root.remove-id, false);
+                        if root.remove-id == "*" {
+                            root.remove-selected(false);
+                            root.select-mode = false;
+                        } else {
+                            root.remove(root.remove-id, false);
+                        }
                         root.remove-id = "";
                     }
                 }
                 PillButton {
-                    text: "Entfernen + Datei löschen";
+                    text: root.remove-id == "*" ? "Entfernen + Dateien löschen" : "Entfernen + Datei löschen";
                     kind: "danger";
                     clicked => {
-                        root.remove(root.remove-id, true);
+                        if root.remove-id == "*" {
+                            root.remove-selected(true);
+                            root.select-mode = false;
+                        } else {
+                            root.remove(root.remove-id, true);
+                        }
                         root.remove-id = "";
                     }
                 }

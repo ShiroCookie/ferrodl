@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 mod fast;
+mod history;
 mod jobs;
 use jobs::VideoJob;
 
@@ -191,6 +192,8 @@ pub struct Manager {
     jobs: Vec<VideoJob>,
     /// Video-Teile des eigenen Abschnitts-Downloaders (YouTube), gid -> Teil
     fast: HashMap<String, fast::FastPart>,
+    /// fertige Downloads (bleiben ueber Neustarts erhalten)
+    history: Vec<history::HistItem>,
 }
 
 impl Manager {
@@ -229,6 +232,7 @@ impl Manager {
             net: NetState { available: true, wifi: true },
             jobs: Vec::new(),
             fast: HashMap::new(),
+            history: Vec::new(),
         }
     }
 
@@ -313,6 +317,7 @@ impl Manager {
             self.pending_msg = Some(e);
         }
         self.load_jobs();
+        self.load_history();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -479,6 +484,10 @@ impl Manager {
                 self.info.insert(new, if old_info.is_empty() { "Erneut gestartet".into() } else { old_info });
             }
             Cmd::Remove(gid, delete) => {
+                if history::is_history(&gid) {
+                    self.history_remove(&gid, delete);
+                    return Ok(());
+                }
                 if let Some(id) = gid.strip_prefix("probe:") {
                     let id: u64 = id.parse().unwrap_or(0);
                     self.probing.retain(|(i, _)| *i != id);
@@ -501,6 +510,7 @@ impl Manager {
             }
             Cmd::ClearFinished => {
                 self.clear_finished_jobs();
+                self.history_clear();
                 let stopped = self.aria.call("aria2.tellStopped", vec![json!(0), json!(1000), json!(["gid", "status"])])?;
                 for s in stopped.as_array().into_iter().flatten() {
                     if s["status"] == "complete" {
@@ -875,11 +885,20 @@ impl Manager {
         let (job_top, job_done) = self.update_jobs(&by_gid);
         rows.extend(job_top);
         for v in all {
-            if !v["gid"].as_str().is_some_and(|g| parts.contains(g)) {
-                rows.push(self.make_row(v));
+            if v["gid"].as_str().is_some_and(|g| parts.contains(g)) {
+                continue;
             }
+            // Fertig: in den Verlauf (aria2 vergisst ihn sonst beim Beenden)
+            if v["status"] == "complete" && self.record_complete(v) {
+                continue;
+            }
+            rows.push(self.make_row(v));
         }
-        rows.extend(job_done);
+        // fertige Videos und Verlauf gemeinsam, neueste zuerst
+        let mut finished = job_done;
+        finished.extend(self.history_rows());
+        finished.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.extend(finished.into_iter().map(|(_, r)| r));
 
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
             Ok(g) => {
