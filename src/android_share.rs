@@ -129,6 +129,19 @@ pub fn open_file(path: &str) -> Result<(), String> {
     .unwrap_or_else(|| Err("Öffnen nicht möglich".into()))
 }
 
+/// Ordner im Dateimanager zeigen. Err = Fehlertext fuer die Anzeige.
+pub fn open_folder(path: &str) -> Result<(), String> {
+    call_static(|env, class| {
+        let s = env.new_string(path)?;
+        let v = env.call_static_method(class, "openFolder", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&s)])?.l()?;
+        if v.is_null() {
+            return Ok(Ok(()));
+        }
+        Ok(Err(env.get_string(&JString::from(v))?.into()))
+    })
+    .unwrap_or_else(|| Err("Ordner öffnen nicht möglich".into()))
+}
+
 /// Hintergrund-Dienst: `active` > 0 haelt die App mit Benachrichtigung am Leben, 0 beendet ihn.
 pub fn update_service(active: usize, status: &str) {
     let ok = call_static(|env, class| {

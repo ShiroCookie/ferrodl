@@ -274,6 +274,19 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             }
         }
     });
+    ui.on_open_folder({
+        let weak = ui.as_weak();
+        move |path| {
+            let dir = std::path::Path::new(path.as_str()).parent().map(|d| d.display().to_string()).unwrap_or_default();
+            #[cfg(target_os = "android")]
+            let r = android_share::open_folder(&dir);
+            #[cfg(not(target_os = "android"))]
+            let r: Result<(), String> = Err(format!("Ordner: {dir}"));
+            if let (Err(e), Some(ui)) = (r, weak.upgrade()) {
+                ui.set_message(e.into());
+            }
+        }
+    });
     // Per "Teilen" aus anderen Apps empfangene Links abholen
     let share_timer = slint::Timer::default();
     {

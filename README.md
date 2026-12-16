@@ -87,6 +87,8 @@ per JSON-RPC gesteuert.
 - **Öffnen:** Fertige Downloads und Videos haben einen „Öffnen“-Knopf; Android fragt, mit welcher App
   (z. B. mpv). Dafür gibt FerroDL genau diese Datei lesend frei (eigener, nicht exportierter
   Datei-Anbieter, nur vom Nutzer gewählte Dateien, nie interne App-Daten).
+  „Ordner“ zeigt den Speicherort im Dateimanager (Ordner-Link des Android-Speichers, sonst
+  `resource/folder`; nur im gemeinsamen Speicher, nicht in `Android/data`).
 - Liste mit Fortschritt, Geschwindigkeit, Restzeit, aktiven Verbindungen; Pause/Fortsetzen,
   Wiederholen, Entfernen (optional mit Datei), alle pausieren/fortsetzen, Fertige leeren.
 - Mehrere Links auf einmal (durch Leerzeichen getrennt), „Einfügen“-Knopf.

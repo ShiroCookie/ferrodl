@@ -191,6 +191,7 @@ component DownloadCard inherits Rectangle {
     callback remove();
     callback share();
     callback open();
+    callback folder();
     callback move(int);
 
     property <color> state-color: item.state == "complete" ? Theme.success
@@ -301,15 +302,24 @@ component DownloadCard inherits Rectangle {
                 clicked => { root.move(1); }
             }
         }
-        HorizontalLayout {
+        if item.path != "" : HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            if item.path != "" : PillButton {
+            PillButton {
                 compact: true;
                 text: "Öffnen";
                 kind: "filled";
                 clicked => { root.open(); }
             }
+            PillButton {
+                compact: true;
+                text: "Ordner";
+                clicked => { root.folder(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
             if item.url != "" : PillButton {
                 compact: true;
                 text: "Teilen";
@@ -509,6 +519,7 @@ export component AppWindow inherits Window {
     callback remove(string, bool);
     callback share(string);
     callback open-file(string);
+    callback open-folder(string);
     callback pause-all();
     callback resume-all();
     callback clear-finished();
@@ -709,6 +720,7 @@ export component AppWindow inherits Window {
                         remove => { root.remove-id = item.id; }
                         share => { root.share(item.url); }
                         open => { root.open-file(item.path); }
+                        folder => { root.open-folder(item.path); }
                         move(how) => { root.move(item.id, how); }
                     }
                 }

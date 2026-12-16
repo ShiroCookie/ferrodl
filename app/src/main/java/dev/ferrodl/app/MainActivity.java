@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.widget.Toast;
 import java.io.File;
 import android.os.Build;
@@ -176,6 +178,48 @@ public class MainActivity extends NativeActivity {
                 } catch (ActivityNotFoundException e) {
                     Toast.makeText(a, "Keine App zum Öffnen gefunden (" + mime + ")", Toast.LENGTH_LONG).show();
                 }
+            }
+        });
+        return null;
+    }
+
+    /**
+     * Aus Rust: Ordner im Dateimanager zeigen. Android hat dafuer keinen festen Standard:
+     * zuerst der Ordner-Link des Speicher-Anbieters (System-"Dateien" und viele Dateimanager),
+     * sonst das aeltere "resource/folder". Geht nur im gemeinsamen Speicher (nicht Android/data).
+     * Rueckgabe: null bei Erfolg, sonst Fehlertext.
+     */
+    public static String openFolder(String path) {
+        final MainActivity a = current;
+        if (a == null) return "App ist nicht im Vordergrund";
+        String dir, root;
+        try {
+            dir = new File(path).getCanonicalPath();
+            root = Environment.getExternalStorageDirectory().getCanonicalPath();
+        } catch (java.io.IOException e) {
+            return "Ordner nicht lesbar";
+        }
+        if (!new File(dir).isDirectory()) return "Ordner nicht gefunden: " + path;
+        if (!(dir + "/").startsWith(root + "/")) return "Ordner liegt nicht im gemeinsamen Speicher";
+        String rel = dir.length() > root.length() ? dir.substring(root.length() + 1) : "";
+        final Uri uri = DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:" + rel);
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                String[] types = {DocumentsContract.Document.MIME_TYPE_DIR, "resource/folder"};
+                for (String t : types) {
+                    Intent v = new Intent(Intent.ACTION_VIEW);
+                    v.setDataAndType(uri, t);
+                    v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        a.startActivity(v);
+                        return;
+                    } catch (ActivityNotFoundException e) {
+                        // naechste Variante
+                    }
+                }
+                Toast.makeText(a, "Kein Dateimanager kann Ordner öffnen", Toast.LENGTH_LONG).show();
             }
         });
         return null;
