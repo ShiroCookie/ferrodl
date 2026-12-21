@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 mod fast;
 mod history;
 mod jobs;
+mod notify;
 use jobs::VideoJob;
 
 /// Zaehlt Manager-Instanzen: ein im Hintergrund weiterlaufender Manager raeumt das Feld,
@@ -55,6 +56,8 @@ pub struct AddOpts {
     pub no_video: bool,
     /// eigener User-Agent (Video-Streams)
     pub user_agent: Option<String>,
+    /// Videos: Qualitaet nur fuer diesen Download, sonst die aus den Einstellungen
+    pub quality: Option<crate::video::Quality>,
 }
 
 /// Was die App sich je Download merkt (ueberlebt Neustarts, wandert bei Neustarts zur neuen gid)
@@ -133,6 +136,8 @@ pub struct Row {
     pub error: String,
     /// fertige Datei zum Oeffnen (leer = nichts zu oeffnen)
     pub path: String,
+    /// endgueltig fehlgeschlagen (kein automatischer neuer Versuch geplant)
+    pub failed: bool,
 }
 
 pub struct Snapshot {
@@ -179,8 +184,12 @@ pub struct Manager {
     /// UI weg, nur noch Hintergrundbetrieb
     background: bool,
     generation: u64,
-    /// zuletzt gemeldeter Stand an den Hintergrund-Dienst (laufend, Text, Zeitpunkt)
-    service_state: Option<(usize, String, Instant)>,
+    /// zuletzt gemeldeter Stand an den Hintergrund-Dienst (laufend, Text, wach halten, Zeitpunkt)
+    service_state: Option<(usize, String, bool, Instant)>,
+    /// es laedt wirklich etwas: Geraet wach halten (nicht beim Warten auf ein Netz)
+    awake: bool,
+    /// schon gemeldete fertige/fehlgeschlagene Karten; None = noch kein erster Abgleich
+    notified: Option<HashSet<String>>,
     /// laufende + wartende (nicht pausierte) Downloads beim letzten Abruf
     running: usize,
     service_text: String,
@@ -225,6 +234,8 @@ impl Manager {
             background: false,
             generation: GENERATION.fetch_add(1, Ordering::SeqCst) + 1,
             service_state: None,
+            awake: false,
+            notified: None,
             running: 0,
             service_text: String::new(),
             meta: HashMap::new(),
@@ -329,7 +340,18 @@ impl Manager {
                 if GENERATION.load(Ordering::SeqCst) != self.generation {
                     return;
                 }
-                std::thread::sleep(wait);
+                // Ergebnisse eigener Threads (Video aufgeloest, ffmpeg fertig, Link geprueft)
+                // muessen auch ohne UI ankommen, sonst wird nie etwas fertig.
+                let mut next = self.rx.recv_timeout(wait).ok();
+                if GENERATION.load(Ordering::SeqCst) != self.generation {
+                    return;
+                }
+                while let Some(cmd) = next {
+                    if let Err(e) = self.handle(cmd) {
+                        self.pending_msg = Some(e);
+                    }
+                    next = self.rx.try_recv().ok();
+                }
                 self.publish();
                 last = Instant::now();
                 if self.running == 0 {
@@ -348,7 +370,9 @@ impl Manager {
                 }
                 Ok(Cmd::Detach) | Err(RecvTimeoutError::Disconnected) => {
                     let _ = self.aria.call("aria2.saveSession", vec![]);
-                    if cfg!(target_os = "android") && self.running > 0 {
+                    // Desktop nur zum Testen (examples/headless.rs, DETACH=1)
+                    let keep = cfg!(target_os = "android") || std::env::var_os("FERRODL_BACKGROUND_TEST").is_some();
+                    if keep && self.running > 0 {
                         self.background = true;
                         continue;
                     }
@@ -742,20 +766,25 @@ impl Manager {
     /// Textaenderungen hoechstens alle 2 s, damit die Benachrichtigung nicht flackert.
     fn report_service(&mut self, stop: bool) {
         let running = if stop { 0 } else { self.running };
+        let awake = !stop && self.awake;
         let text = self.service_text.clone();
         let due = match &self.service_state {
             // erster Abgleich immer: evtl. laeuft der Dienst noch von einem frueheren Manager
             None => true,
-            Some((n, t, at)) => {
-                *n != running || (*t != text && at.elapsed() >= Duration::from_secs(2))
+            Some((n, t, a, at)) => {
+                *n != running
+                    || *a != awake
+                    || (*t != text && at.elapsed() >= Duration::from_secs(2))
+                    // Wach-Sperre laeuft auf der Java-Seite nach einigen Minuten ab: erneuern
+                    || (awake && at.elapsed() >= Duration::from_secs(60))
             }
         };
         if !due {
             return;
         }
         #[cfg(target_os = "android")]
-        crate::android_share::update_service(running, &text);
-        self.service_state = Some((running, text, Instant::now()));
+        crate::android_share::update_service(running, &text, awake);
+        self.service_state = Some((running, text, awake, Instant::now()));
     }
 
     fn publish(&mut self) {
@@ -899,6 +928,7 @@ impl Manager {
         finished.extend(self.history_rows());
         finished.sort_by(|a, b| b.0.cmp(&a.0));
         rows.extend(finished.into_iter().map(|(_, r)| r));
+        self.notify_changes(&rows);
 
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
             Ok(g) => {
@@ -919,7 +949,8 @@ impl Manager {
             }
             Err(_) => String::new(),
         };
-        self.running = active.as_array().map_or(0, Vec::len)
+        let (fast_running, fast_busy) = (self.fast_activity().0, self.fast_busy());
+        let loading = active.as_array().map_or(0, Vec::len)
             + waiting
                 .as_array()
                 .into_iter()
@@ -927,13 +958,20 @@ impl Manager {
                 .filter(|v| v["status"] == "waiting")
                 .count()
             + self.probing.len()
+            // Video wird aufgeloest oder nachbearbeitet
+            + self.jobs_busy();
+        // Beim Warten auf Netz/WLAN darf das Geraet schlafen
+        self.awake = loading > 0
+            || fast_busy
+            || self.retry.keys().any(|g| {
+                self.net.available && (self.net.wifi || !self.meta.get(g).is_some_and(|m| m.wifi_only))
+            });
+        self.running = loading
             // wartet auf WLAN oder automatische Wiederholung: Dienst am Leben halten
             + self.meta.values().filter(|m| m.wifi_paused).count()
             + self.retry.len()
-            // Video wird aufgeloest oder nachbearbeitet
-            + self.jobs_busy()
             // eigener Abschnitts-Downloader (YouTube)
-            + self.fast_activity().0;
+            + fast_running;
         self.service_text = global.clone();
         self.report_service(false);
         let multilink = self.multilink_status();
@@ -1098,7 +1136,8 @@ impl Manager {
         let (links, mobile_share) = self.link_split(&gid, status == "active");
         // Oeffnen: nur fertige Einzeldateien (Torrents haben einen Ordner)
         let open_path = if status == "complete" && v["bittorrent"].is_null() { path.to_string() } else { String::new() };
-        Row { id: gid, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error, path: open_path }
+        let failed = status == "error" && !self.retry.contains_key(&gid);
+        Row { id: gid, failed, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error, path: open_path }
     }
 }
 

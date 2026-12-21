@@ -228,6 +228,20 @@ impl Manager {
             .collect()
     }
 
+    /// Automatischer neuer Versuch geplant?
+    pub(super) fn fast_retrying(&self, gid: &str) -> bool {
+        self.fast.get(gid).is_some_and(|p| p.retry_at.is_some())
+    }
+
+    /// Laedt gerade oder versucht es gleich wieder (nicht: wartet auf Netz/WLAN)
+    pub(super) fn fast_busy(&self) -> bool {
+        self.fast.values().any(|p| {
+            let running = p.dl.is_some() && p.last.as_ref().is_none_or(|s| s.state == State::Running);
+            let retry = p.retry_at.is_some() && self.net.available && (self.net.wifi || !p.wifi_only);
+            !p.wifi_paused && !p.user_paused && (running || retry)
+        })
+    }
+
     /// Laeuft oder wartet (Dienst am Leben halten), Summe der Geschwindigkeit
     pub(super) fn fast_activity(&self) -> (usize, u64) {
         let mut n = 0;

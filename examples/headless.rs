@@ -34,12 +34,22 @@ fn main() {
         .run()
     });
     for u in std::env::args().skip(1) {
-        tx.send(Cmd::Add(u, AddOpts { wifi_only: std::env::var("WIFIONLY").is_ok(), ..Default::default() })).unwrap();
+        tx.send(Cmd::Add(u, AddOpts { wifi_only: std::env::var("WIFIONLY").is_ok(), quality: std::env::var("QUALITY").ok().and_then(|q| ferrodl::video::Quality::ALL.into_iter().find(|x| x.arg() == q)), ..Default::default() })).unwrap();
     }
     if std::env::var("TOGGLE").is_ok() {
         std::thread::sleep(Duration::from_secs(3));
         println!("MSG: >>> Multilink live einschalten");
         tx.send(Cmd::Multilink(true)).unwrap();
+    }
+    // UI schliessen: der Manager muss allein fertig werden und sich dann beenden
+    if std::env::var("DETACH").is_ok() {
+        std::env::set_var("FERRODL_BACKGROUND_TEST", "1");
+        std::thread::sleep(Duration::from_secs(3));
+        println!("MSG: >>> UI geschlossen");
+        tx.send(Cmd::Detach).unwrap();
+        t.join().unwrap();
+        println!("MSG: >>> Manager von selbst beendet");
+        return;
     }
     std::thread::sleep(Duration::from_secs(std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(25)));
     tx.send(Cmd::Quit).unwrap();

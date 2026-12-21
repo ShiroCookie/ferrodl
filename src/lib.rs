@@ -501,6 +501,7 @@ fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings, data_dir: &Path) 
     let labels: Vec<SharedString> = video::Quality::ALL.iter().map(|q| q.label().into()).collect();
     ui.set_quality_labels(ModelRc::new(VecModel::from(labels)));
     ui.set_set_video_quality(video::Quality::ALL.iter().position(|q| *q == v.quality).unwrap_or(0) as i32);
+    ui.set_add_quality(ui.get_set_video_quality());
     ui.set_set_video_container(video::Container::ALL.iter().position(|c| *c == v.container).unwrap_or(0) as i32);
     let items: Vec<SbItem> = video::SB_CATEGORIES
         .iter()
@@ -513,8 +514,7 @@ fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings, data_dir: &Path) 
     ui.set_video_stats(video::Stats::load(data_dir).summary().into());
     let cut = v.sb_wanted().iter().filter(|c| v.sb_action(c) == video::SbAction::Remove).count();
     add_dialog::set_video_hint(format!(
-        "{} · SponsorBlock: {}",
-        v.quality.label(),
+        "SponsorBlock: {}",
         if cut > 0 { format!("{cut} Kategorie(n) werden herausgeschnitten") } else { "nichts wird geschnitten".into() }
     ));
 }

@@ -8,8 +8,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 /**
  * Vordergrund-Dienst, solange Downloads laufen: verhindert, dass Android die App
@@ -19,11 +21,75 @@ import android.os.IBinder;
 public class DownloadService extends Service {
     private static final String CHANNEL = "downloads";
     private static final int ID = 1;
+    private static final String RESULTS = "results";
+    private static final int RESULT_ID = 2;
+    /** Sicherheitsnetz: ohne Erneuerung aus Rust (jede Minute) endet die Wach-Sperre von selbst. */
+    private static final long WAKE_MS = 5 * 60 * 1000;
     private static volatile String text = "";
+    private static PowerManager.WakeLock wake;
+    private static WifiManager.WifiLock wifi;
 
-    /** Aus Rust: active > 0 startet/aktualisiert den Dienst, 0 beendet ihn. */
-    public static void update(Context ctx, int active, String status) {
+    /** CPU und WLAN bei ausgeschaltetem Display wach halten, solange etwas laedt. */
+    private static synchronized void keepAwake(Context app, boolean on) {
+        try {
+            if (wake == null) {
+                if (!on) return;
+                PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FerroDL:download");
+                wake.setReferenceCounted(false);
+                WifiManager wm = (WifiManager) app.getSystemService(Context.WIFI_SERVICE);
+                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "FerroDL:download");
+                wifi.setReferenceCounted(false);
+            }
+            if (on) {
+                wake.acquire(WAKE_MS);
+                wifi.acquire();
+            } else {
+                if (wake.isHeld()) wake.release();
+                if (wifi.isHeld()) wifi.release();
+            }
+        } catch (RuntimeException e) {
+            android.util.Log.w("FerroDL", "Wach-Sperre: " + e);
+        }
+    }
+
+    /** Meldung "fertig"/"fehlgeschlagen". Antippen oeffnet die Datei, ohne Datei die App. */
+    static void notifyResult(Context app, String id, String title, String text, String path, boolean failed) {
+        NotificationManager nm = (NotificationManager) app.getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(RESULTS) == null) {
+            nm.createNotificationChannel(new NotificationChannel(
+                    RESULTS, "Fertig und fehlgeschlagen", NotificationManager.IMPORTANCE_DEFAULT));
+        }
+        Intent open;
+        if (path.isEmpty()) {
+            open = new Intent(app, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        } else {
+            open = new Intent(app, OpenActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            open.putExtra(OpenActivity.PATH, path);
+        }
+        // eigene Aktion je Download, sonst teilen sich alle Meldungen einen PendingIntent
+        open.setAction("dev.ferrodl.app.RESULT." + id);
+        PendingIntent pi = PendingIntent.getActivity(app, 0, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(app, RESULTS)
+                : new Notification.Builder(app);
+        nm.notify(id, RESULT_ID, b
+                .setSmallIcon(failed ? android.R.drawable.stat_notify_error : android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build());
+    }
+
+    /** Aus Rust: active > 0 startet/aktualisiert den Dienst, 0 beendet ihn; awake = Geraet wach halten. */
+    public static void update(Context ctx, int active, String status, boolean awake) {
         Context app = ctx.getApplicationContext();
+        keepAwake(app, active > 0 && awake);
         Intent i = new Intent(app, DownloadService.class);
         if (active <= 0) {
             app.stopService(i);

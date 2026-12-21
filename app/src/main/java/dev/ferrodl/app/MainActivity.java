@@ -25,6 +25,8 @@ public class MainActivity extends NativeActivity {
     private static volatile Context appContext;
     /** Sichtbare Activity (fuer das Teilen-Menue), null wenn keine existiert. */
     private static volatile MainActivity current;
+    /** Liste ist gerade zu sehen: dann keine Fertig-Benachrichtigung. */
+    private static volatile boolean visible;
     /** Neuer Link aus der Zwischenablage, noch nicht abgeholt. */
     private static String clip;
     /** Zeitstempel des zuletzt gelesenen Clips: jeden Clip nur einmal lesen. */
@@ -49,6 +51,13 @@ public class MainActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         current = this;
+        visible = true;
+    }
+
+    @Override
+    protected void onPause() {
+        visible = false;
+        super.onPause();
     }
 
     /**
@@ -134,9 +143,15 @@ public class MainActivity extends NativeActivity {
     }
 
     /** Aus Rust: Hintergrund-Dienst je nach Anzahl laufender Downloads starten/stoppen. */
-    public static void updateService(int active, String status) {
+    public static void updateService(int active, String status, boolean awake) {
         Context c = appContext;
-        if (c != null) DownloadService.update(c, active, status);
+        if (c != null) DownloadService.update(c, active, status, awake);
+    }
+
+    /** Aus Rust: Download fertig oder endgueltig fehlgeschlagen. */
+    public static void notifyResult(String id, String title, String text, String path, boolean failed) {
+        Context c = appContext;
+        if (c != null && !visible) DownloadService.notifyResult(c, id, title, text, path, failed);
     }
 
     /** Aus Rust: Teilen-Menue ueber der sichtbaren Activity oeffnen. */
@@ -164,23 +179,29 @@ public class MainActivity extends NativeActivity {
         if (a == null) return "App ist nicht im Vordergrund";
         File f = new File(path);
         if (!f.isFile()) return "Datei nicht gefunden: " + path;
-        final Uri uri = FileProvider.allow(a, f);
-        if (uri == null) return "Datei kann nicht geöffnet werden";
-        final String mime = FileProvider.mimeOf(f.getName());
+        final Intent v = viewIntent(a, f);
+        if (v == null) return "Datei kann nicht geöffnet werden";
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                Intent v = new Intent(Intent.ACTION_VIEW);
-                v.setDataAndType(uri, mime);
-                v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try {
                     a.startActivity(v);
                 } catch (ActivityNotFoundException e) {
-                    Toast.makeText(a, "Keine App zum Öffnen gefunden (" + mime + ")", Toast.LENGTH_LONG).show();
+                    Toast.makeText(a, "Keine App zum Öffnen gefunden (" + v.getType() + ")", Toast.LENGTH_LONG).show();
                 }
             }
         });
         return null;
+    }
+
+    /** Datei lesend freigeben und "Ansehen"-Intent dafuer bauen; null, wenn nicht erlaubt. */
+    static Intent viewIntent(Context ctx, File f) {
+        Uri uri = FileProvider.allow(ctx, f);
+        if (uri == null) return null;
+        Intent v = new Intent(Intent.ACTION_VIEW);
+        v.setDataAndType(uri, FileProvider.mimeOf(f.getName()));
+        v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return v;
     }
 
     /**

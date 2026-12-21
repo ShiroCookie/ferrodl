@@ -19,7 +19,7 @@ struct State {
     /// zuletzt automatisch eingesetzter Name (vom Nutzer geaenderte Namen bleiben)
     auto_name: String,
     default_dir: PathBuf,
-    /// "Beste Qualität · SponsorBlock: ..." fuer erkannte Video-Links
+    /// "SponsorBlock: ..." fuer erkannte Video-Links
     video_hint: String,
 }
 
@@ -97,6 +97,7 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
         });
         let is_video = list.len() == 1 && crate::video::is_video_url(&list[0]);
         ui.set_add_single(list.len() <= 1 && !is_video);
+        ui.set_add_video(list.iter().any(|l| crate::video::is_video_url(l)));
         let auto = with(|s| s.auto_name.clone());
         if is_video {
             // Titel, Qualitaet und Schnitt bestimmt FerroDL nach dem Start selbst
@@ -190,6 +191,10 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             dir: (!dir.is_empty()).then(|| PathBuf::from(dir)),
             wifi_only: ui.get_add_wifi_only(),
             overwrite: ui.get_add_exists() && ui.get_add_overwrite(),
+            quality: ui
+                .get_add_video()
+                .then(|| crate::video::Quality::ALL.get(ui.get_add_quality() as usize).copied())
+                .flatten(),
             space_confirmed: !ui.get_add_warning().is_empty(),
             ..Default::default()
         };
@@ -199,6 +204,8 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
         ui.set_add_name("".into());
         ui.set_add_dir("".into());
         ui.set_add_wifi_only(false);
+        // die Wahl gilt nur fuer diesen Download
+        ui.set_add_quality(ui.get_set_video_quality());
         ui.set_add_overwrite(false);
         ui.set_add_exists(false);
         ui.set_add_warning("".into());

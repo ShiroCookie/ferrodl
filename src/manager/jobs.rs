@@ -167,7 +167,7 @@ impl Manager {
 
     pub(super) fn start_video(&mut self, url: String, opts: &AddOpts) {
         let key = format!("v{}", new_gid());
-        let quality = self.settings.video.quality;
+        let quality = opts.quality.unwrap_or(self.settings.video.quality);
         self.jobs.insert(
             0,
             VideoJob {
@@ -599,6 +599,7 @@ impl Manager {
                 row.state = "error".into();
                 row.state_text = "Fehler".into();
                 row.error = msg.clone();
+                row.failed = true;
             }
             JobState::Downloading => {
                 let (mut total, mut done, mut speed) = (0u64, 0u64, 0u64);
@@ -663,6 +664,8 @@ impl Manager {
                 } else {
                     ("active", "Lädt".into())
                 };
+                row.failed = state == "error"
+                    && !j.parts.iter().any(|p| self.retry.contains_key(&p.gid) || self.fast_retrying(&p.gid));
                 row.state = state.into();
                 row.state_text = text;
                 row.error = error;

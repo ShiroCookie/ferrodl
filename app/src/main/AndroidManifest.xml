@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Geraet bei ausgeschaltetem Display wach halten, nur solange etwas laedt -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- extractNativeLibs: aria2c/ffmpeg muessen als Dateien vorliegen, sonst nicht ausfuehrbar -->
     <application
@@ -34,6 +36,14 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Antippen von "Download fertig" oeffnet die Datei -->
+        <activity
+            android:name=".OpenActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- "Oeffnen": gibt nur vom Nutzer gewaehlte Downloads lesend an andere Apps -->
         <provider

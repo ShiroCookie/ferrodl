@@ -143,18 +143,43 @@ pub fn open_folder(path: &str) -> Result<(), String> {
 }
 
 /// Hintergrund-Dienst: `active` > 0 haelt die App mit Benachrichtigung am Leben, 0 beendet ihn.
-pub fn update_service(active: usize, status: &str) {
+/// `awake`: Geraet und WLAN wach halten, weil gerade etwas laedt.
+pub fn update_service(active: usize, status: &str, awake: bool) {
     let ok = call_static(|env, class| {
         let s = env.new_string(status)?;
         env.call_static_method(
             class,
             "updateService",
-            "(ILjava/lang/String;)V",
-            &[JValue::Int(active as i32), JValue::Object(&s)],
+            "(ILjava/lang/String;Z)V",
+            &[JValue::Int(active as i32), JValue::Object(&s), JValue::Bool(awake as u8)],
         )?;
         Ok(())
     });
     if ok.is_none() {
         crate::log_msg("JNI: updateService fehlgeschlagen");
+    }
+}
+
+/// Benachrichtigung "fertig"/"fehlgeschlagen"; Antippen oeffnet `path` (leer: die App).
+pub fn notify(id: &str, title: &str, text: &str, path: &str, failed: bool) {
+    let ok = call_static(|env, class| {
+        let (id, title, text, path) =
+            (env.new_string(id)?, env.new_string(title)?, env.new_string(text)?, env.new_string(path)?);
+        env.call_static_method(
+            class,
+            "notifyResult",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
+            &[
+                JValue::Object(&id),
+                JValue::Object(&title),
+                JValue::Object(&text),
+                JValue::Object(&path),
+                JValue::Bool(failed as u8),
+            ],
+        )?;
+        Ok(())
+    });
+    if ok.is_none() {
+        crate::log_msg("JNI: notifyResult fehlgeschlagen");
     }
 }

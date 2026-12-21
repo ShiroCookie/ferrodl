@@ -528,6 +528,9 @@ export component AppWindow inherits Window {
     in-out property <bool> add-wifi-only;
     in-out property <bool> add-overwrite;
     in property <bool> add-single: true;
+    /// mindestens ein Video-Link: Qualitaet waehlbar (Index wie Quality::ALL)
+    in property <bool> add-video;
+    in-out property <int> add-quality;
     in property <string> add-info;
     in property <string> add-warning;
     in property <bool> add-exists;
@@ -846,6 +849,31 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                         font-size: 12px;
                         color: Palette.foreground.with-alpha(0.75);
+                    }
+                    if root.add-video : VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Qualität (nur für diesen Download)";
+                            font-weight: 600;
+                            color: Palette.foreground;
+                        }
+                        // Reihenfolge wie Quality::ALL in src/video.rs
+                        HorizontalLayout {
+                            Segmented {
+                                options: ["Beste", "4K", "1440p", "1080p"];
+                                selected: root.add-quality;
+                                pick(i) => { root.add-quality = i; }
+                            }
+                            Rectangle { }
+                        }
+                        HorizontalLayout {
+                            Segmented {
+                                options: ["720p", "480p", "Audio", "MP3"];
+                                selected: root.add-quality - 4;
+                                pick(i) => { root.add-quality = i + 4; }
+                            }
+                            Rectangle { }
+                        }
                     }
                     if root.add-single : VerticalLayout {
                         spacing: 6px;

@@ -14,7 +14,7 @@ per JSON-RPC gesteuert.
   SoundCloud, Bandcamp, media.ccc.de, PeerTube/Framatube). FerroDL löst ihn mit
   [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) auf, kein yt-dlp.
   Andere Links bleiben normale Downloads.
-- **Qualität** (Einstellungen): Beste / 2160p / 1440p / 1080p / 720p / 480p / Audio (Original) / Audio MP3.
+- **Qualität** (Standard in den Einstellungen, im Hinzufügen-Dialog pro Download änderbar): Beste / 2160p / 1440p / 1080p / 720p / 480p / Audio (Original) / Audio MP3.
   Getrennte Bild- und Tonspuren werden beide geladen, eine Karte zeigt den gemeinsamen Fortschritt.
   YouTube lädt FerroDLs eigener Abschnitts-Downloader (`src/chunked.rs`): bis zu 8 Verbindungen holen
   nacheinander 10-MB-Abschnitte (gemessen ~100 MB/s statt ~3 MB/s mit einer langen Anfrage). Er lädt nur
@@ -89,6 +89,10 @@ per JSON-RPC gesteuert.
   Datei-Anbieter, nur vom Nutzer gewählte Dateien, nie interne App-Daten).
   „Ordner“ zeigt den Speicherort im Dateimanager (Ordner-Link des Android-Speichers, sonst
   `resource/folder`; nur im gemeinsamen Speicher, nicht in `Android/data`).
+- **Hintergrund:** Solange etwas lädt, hält FerroDL Prozessor und WLAN auch bei ausgeschaltetem Display
+  wach (WakeLock/WifiLock). Beim Warten auf Netz oder WLAN, bei Pause und am Ende nicht.
+- **Benachrichtigung** bei „fertig“ und „fehlgeschlagen“ (nur wenn FerroDL nicht gerade zu sehen ist und
+  kein automatischer neuer Versuch ansteht). Antippen öffnet die fertige Datei.
 - **Verlauf:** Fertige Downloads bleiben über Neustarts in der Liste (`history.json`, höchstens 500,
   neueste oben, zusammen mit fertigen Videos). „Datei nicht mehr vorhanden“, wenn sie gelöscht wurde.
 - **Auswählen:** Karten markieren (einzeln, „Alle“ oder „Fertige“) und gemeinsam entfernen, auf Wunsch
