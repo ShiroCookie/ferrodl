@@ -70,7 +70,20 @@ pub struct Processed {
 }
 
 impl VideoJob {
-    fn title(&self) -> String {
+    /// YouTube-ID, sonst die Adresse (wie in subs.rs)
+    pub(super) fn video_key(&self) -> String {
+        self.info.as_ref().filter(|i| i.is_youtube()).map_or_else(|| crate::subs::key_of(&self.url), |i| i.id.clone())
+    }
+
+    pub(super) fn state(&self) -> &JobState {
+        &self.state
+    }
+
+    pub(super) fn file(&self) -> Option<String> {
+        self.dest.as_ref().map(|d| d.display().to_string())
+    }
+
+    pub(super) fn title(&self) -> String {
         self.info.as_ref().map(|i| i.title.clone()).unwrap_or_else(|| url_name(&self.url))
     }
 }

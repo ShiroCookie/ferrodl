@@ -18,6 +18,7 @@ mod fast;
 mod history;
 mod jobs;
 mod notify;
+pub mod videos;
 mod watch;
 use jobs::VideoJob;
 
@@ -113,7 +114,8 @@ pub enum Cmd {
     VideoSettings(crate::video::VideoSettings),
     /// Video streamen: neuer Link bzw. Eintrag aus der Liste
     Play(String, Option<crate::video::Quality>),
-    PlayItem(String),
+    /// Tab "Videos"
+    Videos(videos::VideoCmd),
     PlayReady { id: String, result: Result<watch::Prepared, String> },
     /// Thread beenden und aria2 herunterfahren (Desktop)
     Quit,
@@ -152,6 +154,8 @@ pub struct Snapshot {
     pub global: String,
     pub message: Option<String>,
     pub multilink: String,
+    /// Tab "Videos", nur wenn sich etwas geaendert hat
+    pub videos: Option<videos::VideosView>,
 }
 
 /// aria2-Fehlercodes, bei denen weniger Verbindungen nichts bringen
@@ -212,6 +216,7 @@ pub struct Manager {
     history: Vec<history::HistItem>,
     /// gestreamte Videos und gemerkte Positionen
     watch: watch::Watch,
+    videos: videos::Videos,
 }
 
 impl Manager {
@@ -254,6 +259,7 @@ impl Manager {
             fast: HashMap::new(),
             history: Vec::new(),
             watch: Default::default(),
+            videos: Default::default(),
         }
     }
 
@@ -340,6 +346,7 @@ impl Manager {
         self.load_jobs();
         self.load_history();
         self.load_watch();
+        self.load_subs();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -519,10 +526,6 @@ impl Manager {
                 self.info.insert(new, if old_info.is_empty() { "Erneut gestartet".into() } else { old_info });
             }
             Cmd::Remove(gid, delete) => {
-                if Self::is_watch(&gid) {
-                    self.watch_remove(&gid);
-                    return Ok(());
-                }
                 if history::is_history(&gid) {
                     self.history_remove(&gid, delete);
                     return Ok(());
@@ -574,7 +577,7 @@ impl Manager {
             Cmd::VideoExtracted { key, result } => self.video_extracted(key, result)?,
             Cmd::VideoProcessed { key, result } => self.video_processed(key, result),
             Cmd::Play(url, quality) => self.play_url(url, quality)?,
-            Cmd::PlayItem(id) => self.play_item(&id)?,
+            Cmd::Videos(c) => self.video_cmd(c)?,
             Cmd::PlayReady { id, result } => self.play_ready(id, result),
             Cmd::VideoSettings(v) => self.settings.video = v,
             Cmd::Quit | Cmd::Detach => {}
@@ -815,6 +818,7 @@ impl Manager {
                     global: "aria2 nicht erreichbar".into(),
                     message: Some(e),
                     multilink: String::new(),
+                    videos: None,
                 });
                 return;
             }
@@ -945,7 +949,6 @@ impl Manager {
         let mut finished = job_done;
         finished.extend(self.history_rows());
         self.poll_player();
-        finished.extend(self.watch_rows());
         finished.sort_by(|a, b| b.0.cmp(&a.0));
         rows.extend(finished.into_iter().map(|(_, r)| r));
         self.add_resume(&mut rows);
@@ -1002,7 +1005,9 @@ impl Manager {
         self.service_text = if only_stream { "Video wird an den Player übertragen".into() } else { global.clone() };
         self.report_service(false);
         let multilink = self.multilink_status();
-        (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink });
+        self.videos_tick();
+        let videos = self.videos_view();
+        (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink, videos });
     }
 
     fn multilink_status(&mut self) -> String {

@@ -1,7 +1,7 @@
 //! "Download hinzufügen": Link pruefen, Dateiname vom Server vorschlagen,
 //! vorhandene Datei erkennen und Speicherplatz pruefen, bevor es losgeht.
 use crate::aria2::USER_AGENT;
-use crate::manager::{human, AddOpts, Cmd};
+use crate::manager::{human, videos::VideoCmd, AddOpts, Cmd};
 use crate::probe::{free_name, free_space, probe, sanitize, url_filename, RangeSupport};
 use crate::AppWindow;
 use slint::ComponentHandle;
@@ -116,10 +116,12 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             s.probe_info.clear();
             s.generation
         });
-        let is_video = list.len() == 1 && crate::video::is_video_url(&list[0]);
+        let is_channel = list.len() == 1 && crate::subs::channel_url(&list[0]).is_some();
+        let is_video = list.len() == 1 && !is_channel && crate::video::is_video_url(&list[0]);
+        ui.set_add_channel(is_channel);
         ui.set_add_single(list.len() <= 1 && !is_video);
         ui.set_add_playable(is_video);
-        ui.set_add_video(list.iter().any(|l| crate::video::is_video_url(l)));
+        ui.set_add_video(!is_channel && list.iter().any(|l| crate::video::is_video_url(l)));
         let auto = with(|s| s.auto_name.clone());
         if is_video {
             // Titel, Qualitaet und Schnitt bestimmt FerroDL nach dem Start selbst
@@ -128,6 +130,12 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             }
             with(|s| s.probe_info = format!("Video erkannt · {}", s.video_hint));
             check_target(&ui);
+            return;
+        }
+        if is_channel {
+            ui.set_add_info("YouTube-Kanal erkannt".into());
+            ui.set_add_warning("".into());
+            ui.set_add_exists(false);
             return;
         }
         if list.len() != 1 || !list[0].contains("://") {
@@ -205,6 +213,17 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
         let Some(url) = links(&ui.get_add_text()).into_iter().next() else { return };
         play(Cmd::Play(url, chosen_quality(&ui)));
         reset(&ui);
+        crate::show_videos(&ui, 0);
+    });
+
+    let weak = ui.as_weak();
+    let later = send.clone();
+    ui.on_add_later(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(url) = links(&ui.get_add_text()).into_iter().next() else { return };
+        later(Cmd::Videos(VideoCmd::ToggleLater(crate::subs::key_of(&url))));
+        reset(&ui);
+        crate::show_videos(&ui, 0);
     });
 
     let weak = ui.as_weak();
@@ -215,6 +234,15 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             return;
         }
         let list = links(&text);
+        if let [link] = list.as_slice() {
+            if let Some(url) = crate::subs::channel_url(link) {
+                // Kanal statt Video: zum Abonnieren vorschlagen
+                reset(&ui);
+                ui.set_channel_input(url.into());
+                crate::show_videos(&ui, 2);
+                return;
+            }
+        }
         let single = list.len() == 1 && !crate::video::is_video_url(&list[0]);
         let dir = ui.get_add_dir().trim().to_string();
         let opts = AddOpts {

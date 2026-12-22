@@ -147,6 +147,63 @@ public class MainActivity extends NativeActivity {
         return s;
     }
 
+    private static final int PICK_IMPORT = 8;
+    private static final int MAX_IMPORT = 4 * 1024 * 1024;
+    private static String pendingImport;
+
+    /** Aus Rust: Kanal-Link zur Kanal-ID aufloesen. */
+    public static String channelId(String url) {
+        return VideoExtractor.channelId(url);
+    }
+
+    /** Aus Rust: Abo-Liste (CSV) auswaehlen lassen; der Inhalt kommt ueber takeImport. */
+    public static boolean pickImport() {
+        final MainActivity a = current;
+        if (a == null) return false;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*"); // CSV hat je nach App verschiedene Typen
+                try {
+                    a.startActivityForResult(i, PICK_IMPORT);
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(a, "Keine Dateiauswahl gefunden", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        return true;
+    }
+
+    /** Wird aus Rust abgefragt; liefert die gewaehlte Abo-Liste genau einmal. */
+    public static synchronized String takeImport() {
+        String s = pendingImport;
+        pendingImport = null;
+        return s;
+    }
+
+    private void readImport(final Uri uri) {
+        // eigener Thread: die Datei kann in der Cloud liegen
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String text = "";
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] b = new byte[16384];
+                    for (int n; in != null && buf.size() <= MAX_IMPORT && (n = in.read(b)) > 0; ) buf.write(b, 0, n);
+                    if (buf.size() <= MAX_IMPORT) text = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    android.util.Log.w("FerroDL", "Import: " + e);
+                }
+                synchronized (MainActivity.class) {
+                    pendingImport = text; // leer: Rust meldet "keine Kanaele"
+                }
+            }
+        }).start();
+    }
+
     /** Wird aus Rust abgefragt; liefert einen Link zum sofortigen Abspielen genau einmal. */
     public static synchronized String takePlayText() {
         String s = pendingPlay;
@@ -158,6 +215,7 @@ public class MainActivity extends NativeActivity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == Player.REQUEST) Player.finished(this, result, data);
+        if (request == PICK_IMPORT && result == RESULT_OK && data != null && data.getData() != null) readImport(data.getData());
     }
 
     /**

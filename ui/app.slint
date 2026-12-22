@@ -8,7 +8,7 @@ export struct DownloadItem {
     links: string,
     // Anteil Mobilfunk 0..1, negativ = keine Anzeige
     mobile-share: float,
-    // active | waiting | paused | error | complete | removed | probing | processing | watch (gestreamt)
+    // active | waiting | paused | error | complete | removed | probing | processing
     state: string,
     state-text: string,
     // 0..1, negativ = unbekannt
@@ -24,6 +24,35 @@ export struct DownloadItem {
     selected: bool,
     // gemerkte Position im Video (Millisekunden), 0 = von vorn
     resume-ms: int,
+}
+
+/// Kachel im Tab "Videos"; header gesetzt = Ueberschrift
+export struct VideoItem {
+    header: string,
+    // YouTube-ID, Adresse oder "file:Pfad"
+    key: string,
+    title: string,
+    sub: string,
+    note: string,
+    error: string,
+    // 0..1, negativ = kein Balken
+    progress: float,
+    is-new: bool,
+    seen: bool,
+    later: bool,
+    // laedt oder geladen
+    loaded: bool,
+    // steht unter "Weiterschauen"
+    started: bool,
+    // aus einem Abo
+    from-sub: bool,
+}
+
+export struct ChannelItem {
+    id: string,
+    name: string,
+    info: string,
+    error: bool,
 }
 
 /// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
@@ -199,8 +228,6 @@ component DownloadCard inherits Rectangle {
     callback share();
     callback open();
     callback folder();
-    callback play();
-    callback download();
     callback move(int);
 
     property <color> state-color: item.state == "complete" ? Theme.success
@@ -347,21 +374,6 @@ component DownloadCard inherits Rectangle {
                 clicked => { root.folder(); }
             }
         }
-        if !root.select-mode && item.state == "watch" : HorizontalLayout {
-            spacing: 8px;
-            alignment: end;
-            PillButton {
-                compact: true;
-                text: item.resume-ms > 0 ? "Weiterschauen" : "Abspielen";
-                kind: "filled";
-                clicked => { root.play(); }
-            }
-            PillButton {
-                compact: true;
-                text: "Herunterladen";
-                clicked => { root.download(); }
-            }
-        }
         if !root.select-mode : HorizontalLayout {
             spacing: 8px;
             alignment: end;
@@ -411,6 +423,211 @@ component Segmented inherits HorizontalLayout {
         text: o;
         kind: i == root.selected ? "filled" : "outline";
         clicked => { root.pick(i); }
+    }
+}
+
+/// Hinweis oben in der Liste
+component MessageBar inherits Rectangle {
+    in property <string> text;
+    callback close();
+    background: Theme.tonal;
+    height: msg-layout.preferred-height;
+    msg-layout := HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            color: Palette.foreground;
+            font-size: 13px;
+        }
+        PillButton {
+            compact: true;
+            text: "OK";
+            clicked => { root.close(); }
+        }
+    }
+}
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active;
+    in property <int> badge;
+    callback clicked();
+    horizontal-stretch: 1;
+    property <color> fg: active ? Theme.accent : Palette.foreground.with-alpha(0.6);
+    background: ta.pressed ? Theme.tonal : transparent;
+    Rectangle {
+        y: 6px;
+        width: 56px;
+        height: 28px;
+        border-radius: 14px;
+        background: root.active ? Theme.tonal : transparent;
+        Path {
+            width: 20px;
+            height: 20px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.icon;
+            stroke: root.fg;
+            stroke-width: 2px;
+        }
+        if root.badge > 0 : Rectangle {
+            x: 34px;
+            y: -2px;
+            width: max(18px, count.preferred-width + 10px);
+            height: 18px;
+            border-radius: 9px;
+            background: Theme.accent;
+            count := Text {
+                text: root.badge > 99 ? "99+" : root.badge;
+                color: Theme.on-accent;
+                font-size: 11px;
+                font-weight: 700;
+            }
+        }
+    }
+    Text {
+        y: 36px;
+        text: root.text;
+        font-size: 12px;
+        font-weight: root.active ? 700 : 500;
+        color: root.fg;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component VideoTile inherits Rectangle {
+    in property <VideoItem> item;
+    in property <image> thumb;
+    callback play();
+    callback load();
+    callback later();
+    callback seen();
+    callback forget();
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+    tile := VerticalLayout {
+        alignment: start;
+        pic := Rectangle {
+            height: root.width * 9 / 16;
+            border-top-left-radius: 14px;
+            border-top-right-radius: 14px;
+            clip: true;
+            background: Theme.surface2;
+            Image {
+                // etwas groesser: schneidet schwarze Raender sicher weg
+                width: 102%;
+                height: 102%;
+                source: root.thumb;
+                image-fit: cover;
+                opacity: item.seen ? 0.5 : 1.0;
+            }
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                background: ta.pressed ? Theme.accent : #000000a0;
+                Path {
+                    x: 20px;
+                    width: 20px;
+                    height: 22px;
+                    commands: "M 0 0 L 20 11 L 0 22 Z";
+                    fill: white;
+                }
+            }
+            if item.is-new : Rectangle {
+                x: 10px;
+                y: 10px;
+                width: new-text.preferred-width + 14px;
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.accent;
+                new-text := Text {
+                    text: "NEU";
+                    color: Theme.on-accent;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+            if item.progress >= 0 : Rectangle {
+                y: parent.height - self.height;
+                height: 5px;
+                background: #00000090;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * min(1.0, item.progress);
+                    background: Theme.accent;
+                }
+            }
+            ta := TouchArea {
+                clicked => { root.play(); }
+            }
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text {
+                text: item.title;
+                font-size: 15px;
+                font-weight: 600;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+            if item.sub != "" : Text {
+                text: item.sub;
+                font-size: 12px;
+                wrap: word-wrap;
+                color: Palette.foreground.with-alpha(0.65);
+            }
+            if item.note != "" : Text {
+                text: item.note;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.accent;
+            }
+            if item.error != "" : Text {
+                text: item.error;
+                font-size: 12px;
+                wrap: word-wrap;
+                color: Theme.danger;
+            }
+            // Dateien ohne Video-Link lassen sich nur abspielen oder vergessen
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                if !item.loaded && item.sub != "Datei" : PillButton {
+                    compact: true;
+                    kind: "tonal";
+                    text: "Laden";
+                    clicked => { root.load(); }
+                }
+                if item.sub != "Datei" : PillButton {
+                    compact: true;
+                    kind: item.later ? "filled" : "outline";
+                    text: "Später";
+                    clicked => { root.later(); }
+                }
+                if item.from-sub || item.later : PillButton {
+                    compact: true;
+                    kind: item.seen ? "filled" : "outline";
+                    text: "Gesehen";
+                    clicked => { root.seen(); }
+                }
+                if item.started : PillButton {
+                    compact: true;
+                    text: "✕";
+                    clicked => { root.forget(); }
+                }
+            }
+        }
     }
 }
 
@@ -538,7 +755,54 @@ export component AppWindow inherits Window {
     in-out property <string> set-download-dir;
     in-out property <bool> set-avoid-slow: true;
 
-    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen
+    // ---- Tab "Videos"
+    in property <[VideoItem]> videos-home;
+    in property <[VideoItem]> videos-feed;
+    in property <[ChannelItem]> channels;
+    // 0 = Start, 1 = Abos, 2 = Kanaele
+    in-out property <int> videos-tab;
+    in property <int> new-count;
+    in property <string> videos-status;
+    in property <bool> hide-seen;
+    in property <string> channel-filter-name;
+    in-out property <string> channel-input;
+    property <string> channel-filter;
+    property <string> video-search;
+    property <string> unsubscribe-id;
+    property <string> unsubscribe-name;
+    property <bool> confirm-all-seen;
+    // Zaehler: neues Vorschaubild da, sichtbare Kacheln fragen noch einmal
+    in-out property <int> thumb-generation;
+    pure callback thumb(string, int) -> image;
+    callback video-play(string);
+    callback video-load(string);
+    callback video-later(string);
+    callback video-seen(string);
+    callback video-forget(string);
+    callback video-filter(string, string);
+    callback videos-hide-seen(bool);
+    callback videos-all-seen();
+    callback videos-refresh();
+    callback videos-visited();
+    callback subscribe(string);
+    callback unsubscribe(string);
+    callback import-channels();
+
+    // Woher der Hinzufuegen-Dialog kam (0 = Downloads, 3 = Videos)
+    property <int> main-page: 0;
+    function open-page(p: int) {
+        // "neu" bleibt markiert, bis man die Videos wieder verlaesst
+        if root.page == 3 && root.new-count > 0 {
+            root.videos-visited();
+        }
+        if p == 2 {
+            root.refresh-stats();
+        }
+        root.main-page = p;
+        root.page = p;
+    }
+
+    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen, 3 = Videos
     in-out property <int> page: 0;
     in-out property <string> add-text;
     // Hinzufuegen-Dialog
@@ -563,7 +827,9 @@ export component AppWindow inherits Window {
 
     callback add-download();
     callback add-play();
-    callback play-item(string);
+    callback add-later();
+    /// Link ist ein YouTube-Kanal
+    in property <bool> add-channel;
     callback add-text-edited(string);
     callback check-target();
     callback rename-free();
@@ -609,10 +875,66 @@ export component AppWindow inherits Window {
     changed add-dir => { root.check-target(); }
     property <[color]> presets: [#2e7d32, #00897b, #00838f, #1565c0, #3949ab, #6a1b9a, #ad1457, #c62828, #e65100, #455a64];
 
+    // ---- Tablet / Querformat: Leiste links, mehrere Kacheln nebeneinander
+    property <length> usable-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+    property <bool> wide: usable-width >= 700px;
+    property <length> content-width: usable-width - (wide ? 96px : 0px);
+    out property <int> columns: max(1, floor(content-width / 300px));
+    property <int> download-columns: max(1, floor(content-width / 420px));
+    // Raender der Listen: links und rechts je 12px, dazu der Rollbalken
+    property <length> list-margin: 40px;
+    callback columns-changed();
+    changed columns => { root.columns-changed(); }
+
+    if root.wide : Rectangle {
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: 96px;
+        height: root.height - self.y - root.safe-area-insets.bottom;
+        background: Theme.surface;
+        Rectangle {
+            x: parent.width - 1px;
+            width: 1px;
+            background: Theme.border;
+        }
+        VerticalLayout {
+            padding-top: 12px;
+            spacing: 8px;
+            alignment: start;
+                TabButton {
+                    height: 58px;
+                    text: "Downloads";
+                    icon: "M 12 3 L 12 15 M 7 10 L 12 15 L 17 10 M 4 20 L 20 20";
+                    active: root.page == 0;
+                    clicked => { root.open-page(0); }
+                }
+                TabButton {
+                    height: 58px;
+                    text: "Videos";
+                    icon: "M 3 5 L 21 5 L 21 19 L 3 19 Z M 10 9 L 15 12 L 10 15 Z";
+                    active: root.page == 3;
+                    badge: root.new-count;
+                    clicked => { root.open-page(3); }
+                }
+                TabButton {
+                    height: 58px;
+                    text: "Einstellungen";
+                    icon: "M 4 7 L 12 7 M 18 7 L 20 7 M 15 4 L 15 10 M 4 17 L 6 17 M 12 17 L 20 17 M 9 14 L 9 20";
+                    active: root.page == 2;
+                    clicked => { root.open-page(2); }
+                }
+        }
+    }
+
+    // feste Position und Groesse: der Inhalt darf die Fenstergroesse nicht bestimmen
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         padding-top: root.safe-area-insets.top;
         padding-bottom: root.safe-area-insets.bottom;
-        padding-left: root.safe-area-insets.left;
+        padding-left: root.safe-area-insets.left + (root.wide ? 96px : 0px);
         padding-right: root.safe-area-insets.right;
 
         // ---------------- Liste ----------------
@@ -620,7 +942,7 @@ export component AppWindow inherits Window {
             Header {
                 title: "FerroDL";
                 subtitle: root.global-stat;
-                actions-width: 170px;
+                actions-width: 100px;
                 HeaderActions {
                     VerticalLayout {
                         alignment: center;
@@ -629,35 +951,11 @@ export component AppWindow inherits Window {
                             clicked => { root.page = 1; }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        HeaderButton {
-                            text: "Einst.";
-                            clicked => { root.refresh-stats(); root.page = 2; }
-                        }
-                    }
                 }
             }
-            if root.message != "" : Rectangle {
-                background: Theme.tonal;
-                height: msg-layout.preferred-height;
-                msg-layout := HorizontalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    Text {
-                        text: root.message;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        color: Palette.foreground;
-                        font-size: 13px;
-                    }
-                    PillButton {
-                        compact: true;
-                        text: "OK";
-                        clicked => { root.message = ""; }
-                    }
-                }
+            if root.message != "" : MessageBar {
+                text: root.message;
+                close => { root.message = ""; }
             }
             if root.clip-link != "" : Rectangle {
                 background: Theme.tonal;
@@ -797,27 +1095,31 @@ export component AppWindow inherits Window {
             }
             if root.downloads.length > 0 : ListView {
                 vertical-stretch: 1;
-                for item in root.downloads : VerticalLayout {
+                for line in ceil(root.downloads.length / root.download-columns) : VerticalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
                     padding-bottom: 10px;
-                    DownloadCard {
-                        item: item;
-                        select-mode: root.select-mode;
-                        toggle => { root.toggle-select(item.id); }
-                        pause => { root.pause(item.id); }
-                        resume => { root.resume(item.id); }
-                        retry => { root.retry(item.id); }
-                        remove => { root.remove-id = item.id; }
-                        share => { root.share(item.url); }
-                        open => { root.open-file(item.path, item.resume-ms); }
-                        play => { root.play-item(item.id); }
-                        download => {
-                            root.add-text = item.url;
-                            root.page = 1;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        for col in root.download-columns : VerticalLayout {
+                            property <int> idx: line * root.download-columns + col;
+                            property <DownloadItem> item: root.downloads[idx];
+                            alignment: start;
+                            width: (root.content-width - root.list-margin - 12px * (root.download-columns - 1)) / root.download-columns;
+                            if idx < root.downloads.length : DownloadCard {
+                                item: item;
+                                select-mode: root.select-mode;
+                                toggle => { root.toggle-select(item.id); }
+                                pause => { root.pause(item.id); }
+                                resume => { root.resume(item.id); }
+                                retry => { root.retry(item.id); }
+                                remove => { root.remove-id = item.id; }
+                                share => { root.share(item.url); }
+                                open => { root.open-file(item.path, item.resume-ms); }
+                                folder => { root.open-folder(item.path); }
+                                move(how) => { root.move(item.id, how); }
+                            }
                         }
-                        folder => { root.open-folder(item.path); }
-                        move(how) => { root.move(item.id, how); }
                     }
                 }
             }
@@ -832,7 +1134,7 @@ export component AppWindow inherits Window {
                         alignment: center;
                         HeaderButton {
                             text: "Zurück";
-                            clicked => { root.page = 0; }
+                            clicked => { root.page = root.main-page == 3 ? 3 : 0; }
                         }
                     }
                 }
@@ -841,7 +1143,8 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 content-height: add-layout.preferred-height;
                 add-layout := VerticalLayout {
-                    width: add-flick.width;
+                    x: (add-flick.width - self.width) / 2;
+                    width: min(add-flick.width, 680px);
                     padding: 16px;
                     spacing: 10px;
                     Text {
@@ -1004,12 +1307,17 @@ export component AppWindow inherits Window {
                         padding-top: 4px;
                         spacing: 8px;
                         if root.add-playable : PillButton {
+                            text: "Später";
+                            kind: "tonal";
+                            clicked => { root.add-later(); }
+                        }
+                        if root.add-playable : PillButton {
                             text: "Abspielen";
                             kind: "tonal";
                             clicked => { root.add-play(); }
                         }
                         PillButton {
-                            text: root.add-warning != "" ? "Trotzdem starten" : "Download starten";
+                            text: root.add-channel ? "Kanal abonnieren" : root.add-warning != "" ? "Trotzdem starten" : root.add-playable ? "Laden" : "Download starten";
                             kind: "filled";
                             enabled: root.add-text != "";
                             clicked => { root.add-download(); }
@@ -1032,22 +1340,14 @@ export component AppWindow inherits Window {
         if page == 2 : VerticalLayout {
             Header {
                 title: "Einstellungen";
-                HeaderActions {
-                    VerticalLayout {
-                        alignment: center;
-                        HeaderButton {
-                            text: "Zurück";
-                            clicked => { root.page = 0; }
-                        }
-                    }
-                }
             }
             flick := Flickable {
                 vertical-stretch: 1;
                 content-height: settings-layout.preferred-height;
                 property <int> limit-idx: root.set-speed-limit;
                 settings-layout := VerticalLayout {
-                    width: flick.width;
+                    x: (flick.width - self.width) / 2;
+                    width: min(flick.width, 680px);
                     padding: 16px;
                     spacing: 10px;
                     Text {
@@ -1281,9 +1581,315 @@ export component AppWindow inherits Window {
                             kind: "filled";
                             clicked => {
                                 root.save-settings(conn.value, conc.value, dir.text, limit-idx);
-                                root.page = 0;
+                                root.open-page(0);
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // ---------------- Videos ----------------
+        if page == 3 : VerticalLayout {
+            Header {
+                title: "Videos";
+                subtitle: root.videos-status;
+                actions-width: 210px;
+                HeaderActions {
+                    VerticalLayout {
+                        alignment: center;
+                        HeaderButton {
+                            text: "+ Link";
+                            clicked => { root.page = 1; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HeaderButton {
+                            text: "Neu laden";
+                            clicked => { root.videos-refresh(); }
+                        }
+                    }
+                }
+            }
+            if root.message != "" : MessageBar {
+                text: root.message;
+                close => { root.message = ""; }
+            }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                Segmented {
+                    options: ["Start", "Abos", "Kanäle"];
+                    selected: root.videos-tab;
+                    pick(i) => { root.videos-tab = i; }
+                }
+                Rectangle { }
+            }
+            if root.videos-tab == 1 : VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                TextField {
+                    text <=> root.video-search;
+                    placeholder: "Suchen (Titel oder Kanal)";
+                    changed text => { root.video-filter(self.text, root.channel-filter); }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    PillButton {
+                        compact: true;
+                        kind: root.hide-seen ? "filled" : "outline";
+                        text: "Nur ungesehene";
+                        clicked => { root.videos-hide-seen(!root.hide-seen); }
+                    }
+                    PillButton {
+                        compact: true;
+                        text: "Alle gesehen";
+                        enabled: root.videos-feed.length > 0;
+                        clicked => { root.confirm-all-seen = true; }
+                    }
+                    Rectangle { }
+                }
+                if root.channel-filter != "" : HorizontalLayout {
+                    PillButton {
+                        compact: true;
+                        kind: "tonal";
+                        text: root.channel-filter-name + "  ✕";
+                        clicked => {
+                            root.channel-filter = "";
+                            root.video-filter(root.video-search, "");
+                        }
+                    }
+                    Rectangle { }
+                }
+            }
+            if root.videos-tab == 2 : VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                TextField {
+                    text <=> root.channel-input;
+                    placeholder: "Kanal-Link oder @name";
+                    accepted(t) => {
+                        root.subscribe(t);
+                        root.channel-input = "";
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    PillButton {
+                        compact: true;
+                        kind: "filled";
+                        text: "Abonnieren";
+                        enabled: root.channel-input != "";
+                        clicked => {
+                            root.subscribe(root.channel-input);
+                            root.channel-input = "";
+                        }
+                    }
+                    PillButton {
+                        compact: true;
+                        text: "Liste importieren (CSV)";
+                        clicked => { root.import-channels(); }
+                    }
+                    Rectangle { }
+                }
+            }
+            if root.videos-tab != 2 && (root.videos-tab == 0 ? root.videos-home : root.videos-feed).length == 0 : Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: root.channels.length == 0
+                        ? "Noch keine Abos.\nUnter „Kanäle“ abonnieren oder die Liste aus Hyperbolic importieren. Einen Kanal kannst du auch aus der YouTube-App teilen."
+                        : root.videos-tab == 0 ? "Alles gesehen." : "Keine Videos gefunden.";
+                    horizontal-alignment: center;
+                    color: Palette.foreground.with-alpha(0.6);
+                    wrap: word-wrap;
+                    width: parent.width - 48px;
+                }
+            }
+            if root.videos-tab == 0 && root.videos-home.length > 0 : ListView {
+                vertical-stretch: 1;
+                // Ueberschriften stehen vorn in einer eigenen Zeile (siehe pad_home in lib.rs)
+                for line in ceil(root.videos-home.length / root.columns) : VerticalLayout {
+                    property <string> header: root.videos-home[line * root.columns].header;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    if header != "" : Text {
+                        text: header;
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                    }
+                    if header == "" : HorizontalLayout {
+                        spacing: 12px;
+                        for col in root.columns : VerticalLayout {
+                            property <int> idx: line * root.columns + col;
+                            property <VideoItem> item: root.videos-home[idx];
+                            width: (root.content-width - root.list-margin - 12px * (root.columns - 1)) / root.columns;
+                            if item.key != "" : VideoTile {
+                                item: item;
+                                thumb: root.thumb(item.key, root.thumb-generation);
+                                play => { root.video-play(item.key); }
+                                load => { root.video-load(item.key); }
+                                later => { root.video-later(item.key); }
+                                seen => { root.video-seen(item.key); }
+                                forget => { root.video-forget(item.key); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.videos-tab == 1 && root.videos-feed.length > 0 : ListView {
+                vertical-stretch: 1;
+                for line in ceil(root.videos-feed.length / root.columns) : VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        for col in root.columns : VerticalLayout {
+                            property <int> idx: line * root.columns + col;
+                            property <VideoItem> item: root.videos-feed[idx];
+                            width: (root.content-width - root.list-margin - 12px * (root.columns - 1)) / root.columns;
+                            if item.key != "" : VideoTile {
+                                item: item;
+                                thumb: root.thumb(item.key, root.thumb-generation);
+                                play => { root.video-play(item.key); }
+                                load => { root.video-load(item.key); }
+                                later => { root.video-later(item.key); }
+                                seen => { root.video-seen(item.key); }
+                                forget => { root.video-forget(item.key); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.videos-tab == 2 : ListView {
+                vertical-stretch: 1;
+                for c in root.channels : VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        TouchArea {
+                            clicked => {
+                                root.channel-filter = c.id;
+                                root.video-filter(root.video-search, c.id);
+                                root.videos-tab = 1;
+                            }
+                        }
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: c.name;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    color: Palette.foreground;
+                                }
+                                Text {
+                                    text: c.info;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    color: c.error ? Theme.danger : Palette.foreground.with-alpha(0.65);
+                                }
+                            }
+                            PillButton {
+                                compact: true;
+                                kind: "danger";
+                                text: "Entfernen";
+                                clicked => {
+                                    root.unsubscribe-name = c.name;
+                                    root.unsubscribe-id = c.id;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if page != 1 && !root.wide : Rectangle {
+            height: 58px;
+            background: Theme.surface;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+            HorizontalLayout {
+                TabButton {
+                    text: "Downloads";
+                    icon: "M 12 3 L 12 15 M 7 10 L 12 15 L 17 10 M 4 20 L 20 20";
+                    active: page == 0;
+                    clicked => { root.open-page(0); }
+                }
+                TabButton {
+                    text: "Videos";
+                    icon: "M 3 5 L 21 5 L 21 19 L 3 19 Z M 10 9 L 15 12 L 10 15 Z";
+                    active: page == 3;
+                    badge: root.new-count;
+                    clicked => { root.open-page(3); }
+                }
+                TabButton {
+                    text: "Einstellungen";
+                    icon: "M 4 7 L 12 7 M 18 7 L 20 7 M 15 4 L 15 10 M 4 17 L 6 17 M 12 17 L 20 17 M 9 14 L 9 20";
+                    active: page == 2;
+                    clicked => { root.open-page(2); }
+                }
+            }
+        }
+    }
+
+    // ---------------- Rueckfragen im Tab "Videos" ----------------
+    if root.unsubscribe-id != "" || root.confirm-all-seen : Rectangle {
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 32px, 380px);
+            height: ask.preferred-height;
+            background: Theme.bg;
+            border-radius: 16px;
+            ask := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.confirm-all-seen ? "Alle angezeigten Videos als gesehen markieren?" : "Abo „" + root.unsubscribe-name + "“ entfernen?";
+                    font-size: 18px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+                PillButton {
+                    text: root.confirm-all-seen ? "Als gesehen markieren" : "Abo entfernen";
+                    kind: root.confirm-all-seen ? "filled" : "danger";
+                    clicked => {
+                        if root.confirm-all-seen {
+                            root.videos-all-seen();
+                        } else {
+                            root.unsubscribe(root.unsubscribe-id);
+                        }
+                        root.confirm-all-seen = false;
+                        root.unsubscribe-id = "";
+                    }
+                }
+                PillButton {
+                    text: "Abbrechen";
+                    clicked => {
+                        root.confirm-all-seen = false;
+                        root.unsubscribe-id = "";
                     }
                 }
             }

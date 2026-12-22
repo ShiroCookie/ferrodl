@@ -89,6 +89,25 @@ fn take(method: &str) -> Option<String> {
     .flatten()
 }
 
+/// Ausgewaehlte CSV-Datei mit Abos (einmalig).
+pub fn take_import() -> Option<String> {
+    take("takeImport")
+}
+
+/// Dateiauswahl fuer den Abo-Import oeffnen
+pub fn pick_import() -> bool {
+    call_static(|env, class| env.call_static_method(class, "pickImport", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Kanal-Link aufloesen (blockiert: Netzwerk). Antwort als JSON.
+pub fn channel_id(url: &str) -> Option<String> {
+    call_static(|env, class| {
+        let u = env.new_string(url)?;
+        let v = env.call_static_method(class, "channelId", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&u)])?.l()?;
+        Ok(env.get_string(&JString::from(v))?.into())
+    })
+}
+
 /// Video-Link ueber NewPipeExtractor aufloesen (blockiert: Netzwerk). Antwort als JSON.
 pub fn video_info(url: &str, quality: &str) -> Option<String> {
     call_static(|env, class| {

@@ -40,8 +40,21 @@ per JSON-RPC gesteuert.
 - Abgelaufene Stream-Links werden automatisch neu aufgelöst. Fehler stehen direkt auf der Karte.
 - **Statistik** in den Einstellungen: Videos, geladene Datenmenge, eingesparte Zeit pro Kategorie.
 
+### Tab „Videos“ (nach dem Vorbild von [Hyperbolic](https://github.com/ShiroCookie/hyperbolic))
+
+- **Start:** „Weiterschauen“ (Streams und Dateien mit gemerkter Position), „Später ansehen“ und das Neueste
+  aus den Abos. Jede Kachel: Abspielen (Geladenes von der Platte, sonst als Stream), Laden, Später, Gesehen.
+- **Abos:** alle Videos der abonnierten Kanäle mit Suche, Kanalfilter und „Nur ungesehene“. Die Zahl am Tab
+  zeigt neue Videos. Zu Ende Geschautes gilt automatisch als gesehen.
+- **Kanäle:** per Link oder `@name` abonnieren, einen Kanal aus der YouTube-App teilen oder eine Liste
+  importieren (CSV-Export aus Hyperbolic oder Google Takeout).
+- Kein YouTube-Konto nötig: Neue Videos kommen aus dem öffentlichen RSS-Feed je Kanal (je 15 Videos, ohne
+  Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Abos und Merkliste
+  liegen nur auf dem Gerät (`subs.json`), Vorschaubilder kommen von `i.ytimg.com`.
+
 ### Allgemein
 
+- **Tablet und Querformat:** Leiste links statt unten, Kacheln und Karten in mehreren Spalten.
 - **Automatische Multi-Verbindungs-Erkennung:** Vor jedem Download schickt FerroDL
   `Range: bytes=0-0` an den Server.
   - `206 Partial Content` → Download mit bis zu *N* Verbindungen (einstellbar, 1–16)

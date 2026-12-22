@@ -8,10 +8,12 @@ mod android_share;
 mod ndk_shim;
 pub mod probe;
 pub mod stream;
+pub mod subs;
+mod thumbs;
 pub mod video;
 mod add_dialog;
 
-use manager::{Cmd, Manager, Settings, Snapshot};
+use manager::{videos::VideoCmd, Cmd, Manager, Settings, Snapshot};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::path::{Path, PathBuf};
@@ -139,6 +141,82 @@ fn to_item(r: manager::Row) -> DownloadItem {
     }
 }
 
+/// Nur geaenderte Zeilen ersetzen, damit die Liste nicht springt
+fn update_rows<T: Clone + PartialEq + 'static>(rows: ModelRc<T>, items: Vec<T>) {
+    let Some(model) = rows.as_any().downcast_ref::<VecModel<T>>() else { return };
+    if model.row_count() == items.len() {
+        for (i, it) in items.into_iter().enumerate() {
+            if model.row_data(i).as_ref() != Some(&it) {
+                model.set_row_data(i, it);
+            }
+        }
+    } else {
+        model.set_vec(items);
+    }
+}
+
+fn to_video(r: manager::videos::VideoRow) -> VideoItem {
+    VideoItem {
+        header: r.header.into(),
+        key: r.key.into(),
+        title: r.title.into(),
+        sub: r.sub.into(),
+        note: r.note.into(),
+        error: r.error.into(),
+        progress: r.progress,
+        is_new: r.is_new,
+        seen: r.seen,
+        later: r.later,
+        loaded: r.loaded,
+        started: r.started,
+        from_sub: r.from_sub,
+    }
+}
+
+/// Startseite auf ganze Zeilen auffuellen: Ueberschriften und Abschnitte beginnen links
+fn pad_home(rows: &[VideoItem], columns: usize) -> Vec<VideoItem> {
+    let columns = columns.max(1);
+    let mut out: Vec<VideoItem> = Vec::new();
+    for r in rows {
+        let header = !r.header.is_empty();
+        if header {
+            out.resize(out.len().next_multiple_of(columns), VideoItem::default());
+        }
+        out.push(r.clone());
+        if header {
+            out.resize(out.len().next_multiple_of(columns), VideoItem::default());
+        }
+    }
+    out
+}
+
+thread_local! {
+    /// Startseite ohne Auffuellung, fuer eine andere Spaltenzahl (Drehen, Teilansicht)
+    static HOME: std::cell::RefCell<Vec<VideoItem>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn show_home(ui: &AppWindow) {
+    HOME.with_borrow(|h| update_rows(ui.get_videos_home(), pad_home(h, ui.get_columns() as usize)));
+}
+
+fn update_videos(ui: &AppWindow, v: manager::videos::VideosView) {
+    HOME.set(v.home.into_iter().map(to_video).collect());
+    show_home(ui);
+    update_rows(ui.get_videos_feed(), v.feed.into_iter().map(to_video).collect());
+    let channels = v.channels.into_iter().map(|c| ChannelItem { id: c.id.into(), name: c.name.into(), info: c.info.into(), error: c.error });
+    update_rows(ui.get_channels(), channels.collect());
+    ui.set_new_count(v.new_count as i32);
+    ui.set_videos_status(v.status.into());
+    ui.set_hide_seen(v.hide_seen);
+    ui.set_channel_filter_name(v.channel_filter.into());
+}
+
+/// Tab "Videos" zeigen: 0 = Start, 1 = Abos, 2 = Kanaele
+pub(crate) fn show_videos(ui: &AppWindow, tab: i32) {
+    ui.set_page(3);
+    ui.set_videos_tab(tab);
+}
+
 /// Zaehlt UI-Instanzen. Android startet fuer jede neue Activity ein eigenes android_main
 /// im selben Prozess; eine alte Instanz kann weiterlaufen, obwohl ihre Activity weg ist.
 static UI_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -170,6 +248,24 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.set_set_download_dir(cfg.download_dir.clone().into());
     let model = Rc::new(VecModel::<DownloadItem>::default());
     ui.set_downloads(ModelRc::from(model.clone()));
+    ui.set_videos_home(ModelRc::new(VecModel::<VideoItem>::default()));
+    ui.set_videos_feed(ModelRc::new(VecModel::<VideoItem>::default()));
+    ui.set_channels(ModelRc::new(VecModel::<ChannelItem>::default()));
+    {
+        // neues Vorschaubild: Zaehler erhoehen, dann fragen die sichtbaren Kacheln noch einmal
+        let weak = ui.as_weak();
+        let thumbs = thumbs::Thumbs::new(p.data_dir.join("thumbs"), move || {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_thumb_generation(ui.get_thumb_generation().wrapping_add(1));
+                }
+            });
+        });
+        ui.on_thumb(move |key, _| {
+            thumbs.get(&key).and_then(|f| slint::Image::load_from_path(&f).ok()).unwrap_or_default()
+        });
+    }
 
     let settings = Settings {
         max_connections: cfg.max_connections,
@@ -220,18 +316,10 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                         if let Some(m) = snap.message {
                             ui.set_message(m.into());
                         }
-                        let rows = ui.get_downloads();
-                        let Some(model) = rows.as_any().downcast_ref::<VecModel<DownloadItem>>() else { return };
-                        let items: Vec<DownloadItem> = snap.rows.into_iter().map(to_item).collect();
-                        if model.row_count() == items.len() {
-                            for (i, it) in items.into_iter().enumerate() {
-                                if model.row_data(i).as_ref() != Some(&it) {
-                                    model.set_row_data(i, it);
-                                }
-                            }
-                        } else {
-                            model.set_vec(items);
+                        if let Some(v) = snap.videos {
+                            update_videos(&ui, v);
                         }
+                        update_rows(ui.get_downloads(), snap.rows.into_iter().map(to_item).collect());
                         refresh_selection(&ui);
                     });
                 }
@@ -243,6 +331,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                     global: "aria2 nicht gestartet".into(),
                     message: Some(e),
                     multilink: String::new(),
+                    videos: None,
                 }),
             }
         });
@@ -305,7 +394,42 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             }
         }
     });
-    ui.on_play_item({ let s = send.clone(); move |id| s(Cmd::PlayItem(id.to_string())) });
+    ui.on_columns_changed({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                show_home(&ui);
+            }
+        }
+    });
+    let video = {
+        let s = send.clone();
+        move |c: VideoCmd| s(Cmd::Videos(c))
+    };
+    ui.on_video_play({ let v = video.clone(); move |k| v(VideoCmd::Play(k.to_string())) });
+    ui.on_video_load({ let v = video.clone(); move |k| v(VideoCmd::Load(k.to_string())) });
+    ui.on_video_later({ let v = video.clone(); move |k| v(VideoCmd::ToggleLater(k.to_string())) });
+    ui.on_video_seen({ let v = video.clone(); move |k| v(VideoCmd::ToggleSeen(k.to_string())) });
+    ui.on_video_forget({ let v = video.clone(); move |k| v(VideoCmd::Forget(k.to_string())) });
+    ui.on_video_filter({ let v = video.clone(); move |t, c| v(VideoCmd::Filter(t.to_string(), c.to_string())) });
+    ui.on_videos_hide_seen({ let v = video.clone(); move |on| v(VideoCmd::HideSeen(on)) });
+    ui.on_videos_all_seen({ let v = video.clone(); move || v(VideoCmd::AllSeen) });
+    ui.on_videos_refresh({ let v = video.clone(); move || v(VideoCmd::Refresh) });
+    ui.on_videos_visited({ let v = video.clone(); move || v(VideoCmd::Visited) });
+    ui.on_unsubscribe({ let v = video.clone(); move |id| v(VideoCmd::Unsubscribe(id.to_string())) });
+    ui.on_subscribe({ let v = video.clone(); move |t| v(VideoCmd::Subscribe(t.to_string())) });
+    ui.on_import_channels({
+        let weak = ui.as_weak();
+        move || {
+            #[cfg(target_os = "android")]
+            let ok = android_share::pick_import();
+            #[cfg(not(target_os = "android"))]
+            let ok = false;
+            if let (false, Some(ui)) = (ok, weak.upgrade()) {
+                ui.set_message("Dateiauswahl nicht verfügbar".into());
+            }
+        }
+    });
     ui.on_pause_all({ let s = send.clone(); move || s(Cmd::PauseAll) });
     ui.on_resume_all({ let s = send.clone(); move || s(Cmd::ResumeAll) });
     ui.on_clear_finished({ let s = send.clone(); move || s(Cmd::ClearFinished) });
@@ -380,17 +504,30 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             }
             #[cfg(target_os = "android")]
             if let (Some(text), Some(ui)) = (android_share::take_shared_text(), weak.upgrade()) {
-                ui.set_add_text(extract_links(&text).into());
-                ui.set_page(1);
+                let links = extract_links(&text);
+                if let Some(url) = subs::channel_url(&links) {
+                    ui.set_channel_input(url.into());
+                    show_videos(&ui, 2);
+                } else {
+                    ui.set_add_text(links.into());
+                    ui.set_page(1);
+                }
             }
             // "Mit FerroDL abspielen" im Teilen-Menue: ohne Dialog streamen
             #[cfg(target_os = "android")]
             if let (Some(text), Some(ui)) = (android_share::take_play_text(), weak.upgrade()) {
                 let links = extract_links(&text);
-                if let Some(url) = links.split_whitespace().next() {
+                if let Some(url) = subs::channel_url(&links) {
+                    ui.set_channel_input(url.into());
+                    show_videos(&ui, 2);
+                } else if let Some(url) = links.split_whitespace().next() {
                     play(Cmd::Play(url.to_string(), None));
+                    show_videos(&ui, 0);
                 }
-                ui.set_page(0);
+            }
+            #[cfg(target_os = "android")]
+            if let Some(csv) = android_share::take_import() {
+                play(Cmd::Videos(VideoCmd::Import(csv)));
             }
             // neuer Link in der Zwischenablage -> Banner (nur wenn man gerade die Liste sieht)
             #[cfg(target_os = "android")]
@@ -675,5 +812,21 @@ mod tests {
         assert_eq!(extract_links("Schau mal: https://a.de/x.iso (neu), sonst ftp://b/c"), "https://a.de/x.iso ftp://b/c");
         assert_eq!(extract_links("  nur text "), "nur text");
         assert_eq!(parse_hex_color("#2e7d32"), Some(slint::Color::from_rgb_u8(0x2e, 0x7d, 0x32)));
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn sections_start_in_first_column() {
+        let h = |t: &str| VideoItem { header: t.into(), ..Default::default() };
+        let v = |k: &str| VideoItem { key: k.into(), ..Default::default() };
+        let rows = [h("A"), v("1"), v("2"), v("3"), v("4"), h("B"), v("5")];
+        assert_eq!(pad_home(&rows, 1), rows);
+        let p = pad_home(&rows, 3);
+        assert_eq!(p[3].key, "1");
+        assert_eq!((p[9].header.as_str(), p[12].key.as_str(), p.len()), ("B", "5", 13));
     }
 }

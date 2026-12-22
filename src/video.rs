@@ -265,6 +265,23 @@ fn extract_json(url: &str, quality: Quality) -> Result<String, ExtractError> {
         .ok_or_else(|| ExtractError::Failed(String::from_utf8_lossy(&out.stderr).trim().to_string()))
 }
 
+/// Kanal-ID ("UC…") zu einem Kanal-Link wie youtube.com/@name (blockiert: Netzwerk)
+pub fn channel_id(url: &str) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    let json = crate::android_share::channel_id(url).ok_or("Java-Extraktor nicht erreichbar")?;
+    #[cfg(not(target_os = "android"))]
+    let json = {
+        let cp = std::env::var_os("FERRODL_JAVA_CP").ok_or("FERRODL_JAVA_CP fehlt")?;
+        let out = Command::new("java").arg("-cp").arg(cp).args(["dev.ferrodl.app.VideoExtractor", url, "channel"]).output();
+        String::from_utf8_lossy(&out.map_err(|e| e.to_string())?.stdout).into_owned()
+    };
+    let v: serde_json::Value = serde_json::from_str(json.trim()).map_err(|e| format!("Antwort unlesbar: {e}"))?;
+    match v["id"].as_str() {
+        Some(id) => Ok(id.to_string()),
+        None => Err(v["error"].as_str().unwrap_or("Kanal nicht gefunden").to_string()),
+    }
+}
+
 // ---------------------------------------------------------------- SponsorBlock
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

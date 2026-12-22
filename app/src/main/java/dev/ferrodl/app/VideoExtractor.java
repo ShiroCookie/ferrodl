@@ -50,7 +50,21 @@ public final class VideoExtractor {
 
     public static void main(String[] args) {
         new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true,
-                StandardCharsets.UTF_8).println(extract(args[0], args.length > 1 ? args[1] : "best"));
+                StandardCharsets.UTF_8).println(args.length > 1 && args[1].equals("channel")
+                ? channelId(args[0]) : extract(args[0], args.length > 1 ? args[1] : "best"));
+    }
+
+    /** Kanal-ID ("UC...") zu einem YouTube-Kanal-Link. Ergebnis: {"id":"..."} oder {"error":"..."} */
+    public static String channelId(String url) {
+        try {
+            init();
+            org.schabi.newpipe.extractor.channel.ChannelExtractor c =
+                    org.schabi.newpipe.extractor.ServiceList.YouTube.getChannelExtractor(url);
+            c.fetchPage();
+            return "{\"id\":" + quote(c.getId()) + "}";
+        } catch (Throwable e) {
+            return error(false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
     }
 
     /**

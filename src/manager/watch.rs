@@ -2,7 +2,9 @@
 //! Stream oder eine heruntergeladene Datei gesehen wurde. Die Position meldet der Player beim
 //! Schliessen; die Java-Seite haengt sie an `player_results.txt` an (ueberlebt ein Prozessende).
 use super::history::now_secs;
+use super::videos::VideoRow;
 use super::{new_gid, url_name, Cmd, Manager, Row};
+use crate::subs;
 use crate::video::{self, Quality, SbAction, VideoInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,9 +16,11 @@ const MAX_ITEMS: usize = 50;
 #[serde(default)]
 pub(super) struct Progress {
     /// Millisekunden
-    pos: u64,
-    duration: u64,
-    finished: bool,
+    pub pos: u64,
+    pub duration: u64,
+    pub finished: bool,
+    /// zuletzt geschaut (Unix-Sekunden)
+    at: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -46,6 +50,13 @@ pub(super) struct Watch {
     files: BTreeMap<String, Progress>,
 }
 
+impl WatchItem {
+    /// YouTube-ID, sonst die Adresse (wie in subs.rs)
+    fn key(&self) -> String {
+        self.video.strip_prefix("YouTube:").map_or_else(|| subs::key_of(&self.url), str::to_owned)
+    }
+}
+
 /// Ergebnis des Vorbereitungs-Threads
 pub struct Prepared {
     info: VideoInfo,
@@ -54,7 +65,7 @@ pub struct Prepared {
 }
 
 /// 754000 -> "12:34"
-fn clock(ms: u64) -> String {
+pub(super) fn clock(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -62,13 +73,13 @@ fn clock(ms: u64) -> String {
 /// Meldung des Players auswerten. `pos < 0`: bis zum Ende gelaufen.
 fn progress(pos: i64, duration: i64) -> Progress {
     let duration = duration.max(0) as u64;
-    let finished = Progress { pos: 0, duration, finished: true };
+    let finished = Progress { duration, finished: true, ..Default::default() };
     let Ok(pos) = u64::try_from(pos) else { return finished };
     // Abspann nicht abwarten: die letzten 3 % (10 s bis 1 min) zaehlen als gesehen
     if duration > 0 && pos + (duration * 3 / 100).clamp(10_000, 60_000).min(duration / 4) >= duration {
         return finished;
     }
-    Progress { pos: if pos < 5_000 { 0 } else { pos }, duration, finished: false }
+    Progress { pos: if pos < 5_000 { 0 } else { pos }, duration, ..Default::default() }
 }
 
 fn parse_result(line: &str) -> Option<(Progress, &str)> {
@@ -98,17 +109,13 @@ impl Manager {
         }
     }
 
-    pub(super) fn is_watch(id: &str) -> bool {
-        id.starts_with('w')
-    }
-
     /// Neuen Link abspielen
     pub(super) fn play_url(&mut self, url: String, quality: Option<Quality>) -> Result<(), String> {
         if !video::is_video_url(&url) {
             return Err("Abspielen geht nur mit Video-Links (YouTube & Co.).".into());
         }
         let quality = quality.unwrap_or(self.settings.video.quality);
-        let id = match self.watch.items.iter_mut().find(|i| i.url == url) {
+        let id = match self.watch.items.iter_mut().find(|i| i.key() == subs::key_of(&url)) {
             Some(i) => {
                 i.quality = quality;
                 i.id.clone()
@@ -122,8 +129,7 @@ impl Manager {
         self.play_item(&id)
     }
 
-    /// Eintrag aus der Liste (weiter) abspielen
-    pub(super) fn play_item(&mut self, id: &str) -> Result<(), String> {
+    fn play_item(&mut self, id: &str) -> Result<(), String> {
         let Some(i) = self.watch.items.iter_mut().find(|i| i.id == id) else { return Ok(()) };
         if i.preparing {
             return Ok(());
@@ -170,9 +176,25 @@ impl Manager {
         self.save_watch();
     }
 
-    pub(super) fn watch_remove(&mut self, id: &str) {
-        self.watch.items.retain(|i| i.id != id);
+    /// Position zu einem Video vergessen ("Weiterschauen" aufraeumen)
+    pub(super) fn watch_forget(&mut self, key: &str) {
+        self.watch.items.retain(|i| i.key() != key);
+        let path = key.strip_prefix("file:");
+        let files: Vec<String> = self.jobs.iter().filter(|j| j.video_key() == key).filter_map(|j| j.file()).collect();
+        self.watch.files.retain(|p, _| Some(p.as_str()) != path && !files.contains(p));
         self.save_watch();
+    }
+
+    pub(super) fn watch_title(&self, key: &str) -> Option<String> {
+        self.watch.items.iter().find(|i| i.key() == key).map(|i| i.title.clone()).filter(|t| !t.is_empty())
+    }
+
+    pub(super) fn watch_pos(&self, key: &str) -> u64 {
+        self.watch.items.iter().find(|i| i.key() == key).map_or(0, |i| i.progress.pos)
+    }
+
+    pub(super) fn file_progress(&self, path: &str) -> Option<Progress> {
+        self.watch.files.get(path).copied()
     }
 
     /// Rueckmeldungen des Players einsammeln
@@ -188,17 +210,26 @@ impl Manager {
         }
         let text = std::fs::read_to_string(&tmp).unwrap_or_default();
         let _ = std::fs::remove_file(&tmp);
-        for (p, key) in text.lines().filter_map(parse_result) {
+        let mut seen = Vec::new();
+        for (mut p, key) in text.lines().filter_map(parse_result) {
+            p.at = now_secs();
             if key.starts_with("http://127.0.0.1:") {
                 crate::stream::stop(key);
                 let id = key.rsplit('/').next().unwrap_or("");
                 if let Some(i) = self.watch.items.iter_mut().find(|i| i.id == id) {
                     i.progress = p;
-                    i.at = now_secs();
+                    i.at = p.at;
+                    seen.extend(p.finished.then(|| i.key()));
                 }
             } else {
+                if p.finished {
+                    seen.extend(self.jobs.iter().find(|j| j.file().as_deref() == Some(key)).map(|j| j.video_key()));
+                }
                 self.watch.files.insert(key.to_string(), p);
             }
+        }
+        for key in seen {
+            self.mark_seen(&key, true);
         }
         self.save_watch();
     }
@@ -207,42 +238,39 @@ impl Manager {
         self.watch.items.iter().filter(|i| i.preparing).count()
     }
 
-    pub(super) fn watch_rows(&self) -> Vec<(u64, Row)> {
-        self.watch
-            .items
-            .iter()
-            .map(|i| {
-                let p = i.progress;
-                let row = Row {
-                    id: i.id.clone(),
-                    name: if i.title.is_empty() { url_name(&i.url) } else { i.title.clone() },
-                    url: i.url.clone(),
-                    state: if i.preparing { "probing" } else { "watch" }.into(),
-                    state_text: if i.preparing {
-                        "Stream wird vorbereitet…".into()
-                    } else if p.finished {
-                        "Zu Ende gesehen".into()
-                    } else if p.pos > 0 {
-                        format!("Weiter bei {}", clock(p.pos))
-                    } else {
-                        "Gestreamt".into()
-                    },
-                    progress: if i.preparing {
-                        -1.0
-                    } else if p.finished {
-                        1.0
-                    } else {
-                        p.pos as f32 / p.duration.max(1) as f32
-                    },
-                    sizes: if p.duration > 0 { format!("von {}", clock(p.duration)) } else { String::new() },
-                    info: i.info.clone(),
-                    error: i.error.clone(),
-                    resume_ms: p.pos,
-                    ..Default::default()
-                };
-                (i.at, row)
-            })
-            .collect()
+    /// Angefangene Videos (Streams und Dateien), zuletzt geschaute zuerst
+    pub(super) fn watch_started(&self) -> Vec<VideoRow> {
+        let mut out: Vec<(u64, VideoRow)> = Vec::new();
+        for i in self.watch.items.iter().filter(|i| !i.progress.finished) {
+            let title = if i.title.is_empty() { url_name(&i.url) } else { i.title.clone() };
+            out.push((i.at, VideoRow { key: i.key(), title, sub: i.info.clone(), ..Default::default() }));
+        }
+        for (path, p) in self.watch.files.iter().filter(|(f, p)| p.pos > 0 && Path::new(f).exists()) {
+            let job = self.jobs.iter().find(|j| j.file().as_deref() == Some(path));
+            let key = job.map_or_else(|| format!("file:{path}"), |j| j.video_key());
+            if out.iter().any(|(_, r)| r.key == key) {
+                continue;
+            }
+            let title = job.map(|j| j.title()).or_else(|| Some(Path::new(path).file_name()?.to_string_lossy().into_owned()));
+            out.push((p.at, VideoRow { key, title: title.unwrap_or_default(), sub: "Datei".into(), ..Default::default() }));
+        }
+        out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        out.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Stand der Wiedergabe auf einer Kachel
+    pub(super) fn decorate_watch(&self, r: &mut VideoRow) {
+        if let Some(p) = r.key.strip_prefix("file:").and_then(|f| self.watch.files.get(f)) {
+            p.show(r);
+        }
+        let Some(i) = self.watch.items.iter().find(|i| i.key() == r.key) else { return };
+        if r.progress < 0.0 {
+            i.progress.show(r);
+        }
+        if i.preparing {
+            r.note = "Stream wird vorbereitet…".into();
+        }
+        r.error = i.error.clone();
     }
 
     /// Gemerkte Position auf den Karten fertiger Dateien
@@ -309,7 +337,7 @@ mod tests {
         let min = 60_000;
         // mitten drin, ganz am Anfang, im Abspann, Ende ohne Position
         assert_eq!(progress(12 * min, 20 * min).pos, 12 * 60_000);
-        assert_eq!(progress(3000, 20 * min), Progress { pos: 0, duration: 1_200_000, finished: false });
+        assert_eq!(progress(3000, 20 * min), Progress { duration: 1_200_000, ..Default::default() });
         assert!(progress(20 * min - 30_000, 20 * min).finished);
         assert!(!progress(20 * min - 40_000, 20 * min).finished);
         assert!(progress(-1, 0).finished);

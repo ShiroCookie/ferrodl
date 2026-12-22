@@ -1,0 +1,478 @@
+//! Tab "Videos": Weiterschauen, Spaeter ansehen und Abos (Daten in subs.rs).
+use super::history::now_secs;
+use super::jobs::{JobState, VideoJob};
+use super::watch::clock;
+use super::{AddOpts, Cmd, Manager};
+use crate::subs::{self, Later, Store, Video};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const REFRESH_EVERY: u64 = 30 * 60;
+const REFRESH_THREADS: usize = 6;
+/// So viele Kacheln werden hoechstens angezeigt
+const MAX_SHOWN: usize = 400;
+const HOME_NEW: usize = 12;
+
+pub enum VideoCmd {
+    /// Kanal-Link, "@name" oder Kanal-ID
+    Subscribe(String),
+    Import(String),
+    Unsubscribe(String),
+    Refresh,
+    /// Suche, Kanal ("" = alle)
+    Filter(String, String),
+    HideSeen(bool),
+    /// Abo-Liste angesehen: "neu" zuruecksetzen
+    Visited,
+    AllSeen,
+    Play(String),
+    Load(String),
+    ToggleLater(String),
+    ToggleSeen(String),
+    /// aus "Weiterschauen" nehmen
+    Forget(String),
+    // Ergebnisse der Hintergrund-Threads
+    Resolved(Result<String, String>),
+    Fetched(String, Result<(String, Vec<Video>), String>),
+    LaterTitle(String, String, String),
+}
+
+/// Eine Kachel; `header` gesetzt = Ueberschrift
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoRow {
+    pub header: String,
+    pub key: String,
+    pub title: String,
+    pub sub: String,
+    /// Zustand ("Weiter bei 12:34", "Lädt 40 %")
+    pub note: String,
+    pub error: String,
+    /// 0..1, negativ = kein Balken
+    pub progress: f32,
+    pub is_new: bool,
+    pub seen: bool,
+    pub later: bool,
+    /// laedt oder geladen
+    pub loaded: bool,
+    /// laesst sich aus "Weiterschauen" entfernen
+    pub started: bool,
+    /// aus einem Abo
+    pub from_sub: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelRow {
+    pub id: String,
+    pub name: String,
+    pub info: String,
+    pub error: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideosView {
+    pub home: Vec<VideoRow>,
+    pub feed: Vec<VideoRow>,
+    pub channels: Vec<ChannelRow>,
+    pub new_count: usize,
+    pub status: String,
+    pub hide_seen: bool,
+    pub channel_filter: String,
+}
+
+#[derive(Default)]
+pub(super) struct Videos {
+    store: Store,
+    search: String,
+    channel: String,
+    /// Kanaele, deren Feed noch aussteht
+    pending: usize,
+    total: usize,
+    resolving: usize,
+    sent: VideosView,
+}
+
+type Jobs<'a> = HashMap<String, &'a VideoJob>;
+
+fn header(t: &str) -> VideoRow {
+    VideoRow { header: t.into(), ..Default::default() }
+}
+
+impl Manager {
+    fn subs_path(&self) -> PathBuf {
+        self.settings.data_dir.join("subs.json")
+    }
+
+    fn save_subs(&self) {
+        self.videos.store.save(&self.subs_path());
+    }
+
+    pub(super) fn load_subs(&mut self) {
+        self.videos.store = Store::load(&self.subs_path());
+    }
+
+    /// Abos alle 30 Minuten aktualisieren (nur solange die App offen ist)
+    pub(super) fn videos_tick(&mut self) {
+        let due = now_secs().saturating_sub(self.videos.store.last_refresh) >= REFRESH_EVERY;
+        if due && !self.background && self.net.available && self.videos.pending == 0 {
+            self.refresh_subs(None);
+        }
+    }
+
+    fn refresh_subs(&mut self, only: Option<Vec<String>>) {
+        let all = only.is_none();
+        let ids = only.unwrap_or_else(|| self.videos.store.channels.iter().map(|c| c.id.clone()).collect());
+        if all {
+            self.videos.store.last_refresh = now_secs();
+        }
+        if ids.is_empty() {
+            return;
+        }
+        if self.videos.pending == 0 {
+            self.videos.total = 0;
+        }
+        self.videos.pending += ids.len();
+        self.videos.total += ids.len();
+        let threads = REFRESH_THREADS.min(ids.len());
+        let queue = Arc::new(Mutex::new(ids));
+        for _ in 0..threads {
+            let (queue, tx) = (queue.clone(), self.tx.clone());
+            std::thread::spawn(move || loop {
+                let Some(id) = queue.lock().unwrap().pop() else { return };
+                let r = subs::fetch(&id);
+                if tx.send(Cmd::Videos(VideoCmd::Fetched(id, r))).is_err() {
+                    return;
+                }
+            });
+        }
+    }
+
+    fn subscribe(&mut self, id: String, name: &str) {
+        if self.videos.store.add_channel(&id, if name.is_empty() { &id } else { name }) {
+            self.save_subs();
+            self.refresh_subs(Some(vec![id]));
+        } else {
+            self.pending_msg = Some(format!("{} ist schon abonniert.", self.videos.store.channel_name(&id)));
+        }
+    }
+
+    /// Kanal-Links ohne ID ("@name") nacheinander aufloesen
+    fn resolve(&mut self, urls: Vec<String>) {
+        self.videos.resolving += urls.len();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for u in urls {
+                let r = crate::video::channel_id(&u).map_err(|e| format!("{u}: {e}"));
+                if tx.send(Cmd::Videos(VideoCmd::Resolved(r))).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    pub(super) fn video_cmd(&mut self, cmd: VideoCmd) -> Result<(), String> {
+        match cmd {
+            VideoCmd::Subscribe(text) => {
+                let url = subs::channel_url(&text)
+                    .ok_or("Das ist kein YouTube-Kanal. Beispiel: https://www.youtube.com/@name")?;
+                match subs::channel_id_in(&url) {
+                    Some(id) => self.subscribe(id, ""),
+                    None => self.resolve(vec![url]),
+                }
+            }
+            VideoCmd::Resolved(r) => {
+                self.videos.resolving = self.videos.resolving.saturating_sub(1);
+                self.subscribe(r?, "");
+            }
+            VideoCmd::Import(text) => {
+                let list = subs::parse_csv(&text);
+                if list.is_empty() {
+                    return Err("In der Datei stehen keine Kanäle. Erwartet wird die CSV aus Hyperbolic oder Google Takeout.".into());
+                }
+                let (found, mut new, mut links) = (list.len(), Vec::new(), Vec::new());
+                for (id, name) in list {
+                    if id.contains("://") {
+                        links.push(id);
+                    } else if self.videos.store.add_channel(&id, if name.is_empty() { &id } else { &name }) {
+                        new.push(id);
+                    }
+                }
+                self.save_subs();
+                self.pending_msg = Some(format!("{found} Kanäle gefunden, {} neu abonniert.", new.len() + links.len()));
+                if !new.is_empty() {
+                    self.refresh_subs(Some(new));
+                }
+                if !links.is_empty() {
+                    self.resolve(links);
+                }
+            }
+            VideoCmd::Unsubscribe(id) => {
+                self.videos.store.remove_channel(&id);
+                if self.videos.channel == id {
+                    self.videos.channel.clear();
+                }
+                self.save_subs();
+            }
+            VideoCmd::Refresh => {
+                if self.videos.pending == 0 {
+                    self.refresh_subs(None);
+                }
+            }
+            VideoCmd::Fetched(id, r) => {
+                let v = &mut self.videos;
+                v.pending = v.pending.saturating_sub(1);
+                let last = v.pending == 0;
+                // inzwischen abbestellt?
+                if let Some(c) = v.store.channels.iter_mut().find(|c| c.id == id) {
+                    match r {
+                        Ok((name, list)) => {
+                            c.error.clear();
+                            if !name.is_empty() {
+                                c.name = name;
+                            }
+                            v.store.merge(&id, list, now_secs());
+                        }
+                        Err(e) => c.error = e,
+                    }
+                }
+                if last {
+                    v.store.sort_channels();
+                    self.save_subs();
+                }
+            }
+            VideoCmd::Filter(search, channel) => {
+                self.videos.search = search;
+                self.videos.channel = channel;
+            }
+            VideoCmd::HideSeen(on) => {
+                self.videos.store.hide_seen = on;
+                self.save_subs();
+            }
+            VideoCmd::Visited => {
+                self.videos.store.last_visit = now_secs();
+                self.save_subs();
+            }
+            VideoCmd::AllSeen => {
+                let ids: Vec<String> = self.feed().map(|v| v.id.clone()).collect();
+                for id in ids {
+                    self.videos.store.set_seen(&id, true);
+                }
+                self.save_subs();
+            }
+            VideoCmd::Play(key) => {
+                // Geladenes von der Platte, sonst als Stream
+                let file = key.strip_prefix("file:").map(str::to_owned).or_else(|| self.file_of(&key));
+                match file {
+                    Some(path) => {
+                        // noch nicht angefangen, aber schon gestreamt? Dann dort weiter
+                        let pos = self.file_progress(&path).map(|p| p.pos).filter(|p| *p > 0).unwrap_or_else(|| self.watch_pos(&key));
+                        return open(&path, pos);
+                    }
+                    None => return self.play_url(subs::url_of(&key), None),
+                }
+            }
+            VideoCmd::Load(key) => {
+                self.start_video(subs::url_of(&key), &AddOpts::default());
+            }
+            VideoCmd::ToggleLater(key) => {
+                if self.videos.store.is_later(&key) {
+                    self.videos.store.later.retain(|l| l.key != key);
+                } else {
+                    let s = &self.videos.store;
+                    let known = s.videos.iter().find(|v| v.id == key).map(|v| (v.title.clone(), s.channel_name(&v.channel).to_string()));
+                    let known = known.or_else(|| self.watch_title(&key).map(|t| (t, String::new())));
+                    if known.is_none() {
+                        let (tx, k, q) = (self.tx.clone(), key.clone(), self.settings.video.quality);
+                        std::thread::spawn(move || {
+                            if let Ok(i) = crate::video::extract(&subs::url_of(&k), q) {
+                                let _ = tx.send(Cmd::Videos(VideoCmd::LaterTitle(k, i.title, i.uploader)));
+                            }
+                        });
+                    }
+                    let (title, channel) = known.unwrap_or_default();
+                    self.videos.store.later.push(Later { key, title, channel });
+                }
+                self.save_subs();
+            }
+            VideoCmd::LaterTitle(key, title, channel) => {
+                if let Some(l) = self.videos.store.later.iter_mut().find(|l| l.key == key) {
+                    (l.title, l.channel) = (title, channel);
+                    self.save_subs();
+                }
+            }
+            VideoCmd::ToggleSeen(key) => {
+                let seen = self.videos.store.videos.iter().any(|v| v.id == key && v.seen);
+                if !seen {
+                    self.watch_forget(&key);
+                }
+                self.mark_seen(&key, !seen);
+            }
+            VideoCmd::Forget(key) => self.watch_forget(&key),
+        }
+        Ok(())
+    }
+
+    pub(super) fn mark_seen(&mut self, key: &str, seen: bool) {
+        self.videos.store.set_seen(key, seen);
+        self.save_subs();
+    }
+
+    fn feed(&self) -> impl Iterator<Item = &Video> {
+        let v = &self.videos;
+        v.store.videos.iter().filter(|i| {
+            (v.channel.is_empty() || i.channel == v.channel)
+                && !(v.store.hide_seen && i.seen)
+                && (v.search.is_empty() || subs::matches_search(&i.title, v.store.channel_name(&i.channel), &v.search))
+        })
+    }
+
+    /// Fertig geladene Datei zu einem Video, falls noch vorhanden
+    fn file_of(&self, key: &str) -> Option<String> {
+        self.jobs.iter().filter(|j| j.video_key() == key).filter_map(|j| j.file()).find(|p| Path::new(p).exists())
+    }
+
+    /// Zustand (geladen, angefangen, wird vorbereitet) zu einer Kachel ergaenzen
+    fn decorate(&self, jobs: &Jobs, mut r: VideoRow) -> VideoRow {
+        r.progress = -1.0;
+        r.later = self.videos.store.is_later(&r.key);
+        if let Some(j) = jobs.get(&r.key) {
+            match j.state() {
+                JobState::Done => {
+                    if let Some(p) = j.file().filter(|p| Path::new(p).exists()) {
+                        r.loaded = true;
+                        r.note = "Geladen".into();
+                        if let Some(p) = self.file_progress(&p) {
+                            p.show(&mut r);
+                        }
+                    }
+                }
+                JobState::Failed(_) => r.note = "Download fehlgeschlagen".into(),
+                _ => {
+                    r.loaded = true;
+                    r.note = "Wird geladen…".into();
+                }
+            }
+        }
+        self.decorate_watch(&mut r);
+        r
+    }
+
+    fn video_row(&self, jobs: &Jobs, v: &Video, now: u64) -> VideoRow {
+        self.decorate(jobs, VideoRow {
+            key: v.id.clone(),
+            title: v.title.clone(),
+            sub: format!("{} · {}", self.videos.store.channel_name(&v.channel), subs::relative(v.published, now)),
+            is_new: self.videos.store.is_new(v),
+            seen: v.seen,
+            from_sub: true,
+            ..Default::default()
+        })
+    }
+
+    /// Ansicht bauen; None, wenn sich nichts geaendert hat
+    pub(super) fn videos_view(&mut self) -> Option<VideosView> {
+        let now = now_secs();
+        let s = &self.videos.store;
+        // zu jedem Video der neueste Job (steht vorn)
+        let jobs: Jobs = self.jobs.iter().rev().map(|j| (j.video_key(), j)).collect();
+        let mut home = Vec::new();
+        let started: Vec<VideoRow> = self
+            .watch_started()
+            .into_iter()
+            .map(|r| match s.videos.iter().find(|v| v.id == r.key) {
+                Some(v) => VideoRow { started: true, ..self.video_row(&jobs, v, now) },
+                None => VideoRow { started: true, ..self.decorate(&jobs, r) },
+            })
+            .collect();
+        let open: Vec<String> = started.iter().map(|r| r.key.clone()).collect();
+        if !started.is_empty() {
+            home.push(header("Weiterschauen"));
+            home.extend(started);
+        }
+        // Angefangenes steht schon oben
+        let later: Vec<&Later> = s.later.iter().filter(|l| !open.contains(&l.key)).collect();
+        if !later.is_empty() {
+            home.push(header("Später ansehen"));
+            home.extend(later.into_iter().map(|l| match s.videos.iter().find(|v| v.id == l.key) {
+                Some(v) => self.video_row(&jobs, v, now),
+                None => self.decorate(&jobs, VideoRow {
+                    key: l.key.clone(),
+                    title: if l.title.is_empty() { subs::url_of(&l.key) } else { l.title.clone() },
+                    sub: l.channel.clone(),
+                    ..Default::default()
+                }),
+            }));
+        }
+        let new: Vec<VideoRow> =
+            s.videos.iter().filter(|v| !v.seen && !s.is_later(&v.id) && !open.contains(&v.id)).take(HOME_NEW).map(|v| self.video_row(&jobs, v, now)).collect();
+        if !new.is_empty() {
+            home.push(header("Neu aus deinen Abos"));
+            home.extend(new);
+        }
+        let failed = s.channels.iter().filter(|c| !c.error.is_empty()).count();
+        let v = &self.videos;
+        let status = if v.pending > 0 {
+            format!("Abos werden aktualisiert… {}/{}", v.total - v.pending, v.total)
+        } else if v.resolving > 0 {
+            "Kanal wird gesucht…".into()
+        } else if failed > 0 {
+            format!("{failed} von {} Kanälen nicht erreichbar", s.channels.len())
+        } else if s.channels.is_empty() {
+            String::new()
+        } else {
+            format!("{} Abos · {}", s.channels.len(), subs::relative(s.last_refresh, now))
+        };
+        let view = VideosView {
+            home,
+            feed: self.feed().take(MAX_SHOWN).map(|v| self.video_row(&jobs, v, now)).collect(),
+            channels: s
+                .channels
+                .iter()
+                .map(|c| ChannelRow {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    info: if !c.error.is_empty() {
+                        c.error.clone()
+                    } else {
+                        match s.videos.iter().filter(|v| v.channel == c.id && !v.seen).count() {
+                            0 => "nichts Ungesehenes".into(),
+                            n => format!("{n} ungesehen"),
+                        }
+                    },
+                    error: !c.error.is_empty(),
+                })
+                .collect(),
+            new_count: s.videos.iter().filter(|v| s.is_new(v)).count(),
+            status,
+            hide_seen: s.hide_seen,
+            channel_filter: s.channel_name(&v.channel).to_string(),
+        };
+        if view == self.videos.sent {
+            return None;
+        }
+        self.videos.sent = view.clone();
+        Some(view)
+    }
+}
+
+impl super::watch::Progress {
+    pub(super) fn show(&self, r: &mut VideoRow) {
+        if self.finished {
+            r.note = "Zu Ende gesehen".into();
+        } else if self.pos > 0 {
+            r.note = format!("Weiter bei {} von {}", clock(self.pos), clock(self.duration));
+            r.progress = self.pos as f32 / self.duration.max(1) as f32;
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn open(path: &str, pos: u64) -> Result<(), String> {
+    crate::android_share::open_file(path, pos as i32)
+}
+
+#[cfg(not(target_os = "android"))]
+fn open(path: &str, pos: u64) -> Result<(), String> {
+    crate::log_msg(&format!("Datei öffnen ab {pos} ms: {path}"));
+    Ok(())
+}
