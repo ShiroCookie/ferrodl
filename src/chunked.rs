@@ -157,16 +157,9 @@ struct Shared {
     rate: Mutex<(Instant, u64, f64)>,
 }
 
-pub struct Download {
-    shared: Arc<Shared>,
-    threads: Vec<std::thread::JoinHandle<()>>,
-}
-
-impl Download {
-    /// Startet (oder setzt fort). `path` muss im Arbeitsordner der App liegen.
-    /// `proxy`: Multilink-Proxy-URL; `proxy_required` bei Nur-WLAN (dann nie direkt).
-    pub fn start(url: &str, ua: &str, path: &Path, conns: usize, proxy: Option<String>, proxy_required: bool) -> Download {
-        let shared = Arc::new(Shared {
+impl Shared {
+    fn new(url: &str, ua: &str, path: &Path, conns: usize, proxy: Option<String>, proxy_required: bool) -> Shared {
+        Shared {
             url: url.to_string(),
             resolved: Mutex::new(None),
             ua: ua.to_string(),
@@ -184,7 +177,50 @@ impl Download {
             progress: Mutex::new(Progress::default()),
             next: Mutex::new(0),
             rate: Mutex::new((Instant::now(), 0, 0.0)),
-        });
+        }
+    }
+}
+
+/// Eine Quelle zum Streamen (stream.rs): gleiche Regeln wie beim Herunterladen, nur ohne Datei
+pub struct Source {
+    shared: Shared,
+    agents: Agents,
+}
+
+pub type Body = ureq::BodyReader<'static>;
+
+impl Source {
+    pub fn new(url: &str, ua: &str) -> Source {
+        let shared = Shared::new(url, ua, Path::new(""), 1, None, false);
+        let agents = Agents::new(&shared, false);
+        Source { shared, agents }
+    }
+
+    /// Bereich `a..=b`: (Daten, Gesamtgroesse). Fehler: Text und ob der Link abgelaufen ist.
+    pub fn range(&self, a: u64, b: u64) -> Result<(Body, u64), Fail> {
+        let (resp, url) = get_range(&self.agents, &self.shared, a, b)?;
+        let total = match (resp.status().as_u16(), content_range(&resp)) {
+            (206, Some((x, _, t))) if x == a && t > 0 && t <= MAX_TOTAL => t,
+            _ => return Err(("Unerwartete Antwort auf Teil-Anfrage".into(), false)),
+        };
+        check_body(&resp)?;
+        if url != self.shared.url {
+            *self.shared.resolved.lock().unwrap() = Some(url);
+        }
+        Ok((resp.into_body().into_reader(), total))
+    }
+}
+
+pub struct Download {
+    shared: Arc<Shared>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Download {
+    /// Startet (oder setzt fort). `path` muss im Arbeitsordner der App liegen.
+    /// `proxy`: Multilink-Proxy-URL; `proxy_required` bei Nur-WLAN (dann nie direkt).
+    pub fn start(url: &str, ua: &str, path: &Path, conns: usize, proxy: Option<String>, proxy_required: bool) -> Download {
+        let shared = Arc::new(Shared::new(url, ua, path, conns, proxy, proxy_required));
         let s = shared.clone();
         let main = std::thread::spawn(move || {
             if let Err((msg, expired)) = run(&s) {
@@ -230,7 +266,7 @@ impl Drop for Download {
     }
 }
 
-type Fail = (String, bool);
+pub type Fail = (String, bool);
 
 /// Verbindungen eines Threads: ueber den Proxy und/oder direkt
 struct Agents {

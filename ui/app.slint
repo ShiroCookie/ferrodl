@@ -8,7 +8,7 @@ export struct DownloadItem {
     links: string,
     // Anteil Mobilfunk 0..1, negativ = keine Anzeige
     mobile-share: float,
-    // active | waiting | paused | error | complete | removed | probing | processing
+    // active | waiting | paused | error | complete | removed | probing | processing | watch (gestreamt)
     state: string,
     state-text: string,
     // 0..1, negativ = unbekannt
@@ -22,6 +22,8 @@ export struct DownloadItem {
     path: string,
     // im Auswahlmodus markiert
     selected: bool,
+    // gemerkte Position im Video (Millisekunden), 0 = von vorn
+    resume-ms: int,
 }
 
 /// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
@@ -197,6 +199,8 @@ component DownloadCard inherits Rectangle {
     callback share();
     callback open();
     callback folder();
+    callback play();
+    callback download();
     callback move(int);
 
     property <color> state-color: item.state == "complete" ? Theme.success
@@ -333,7 +337,7 @@ component DownloadCard inherits Rectangle {
             alignment: end;
             PillButton {
                 compact: true;
-                text: "Öffnen";
+                text: item.resume-ms > 0 ? "Weiterschauen" : "Öffnen";
                 kind: "filled";
                 clicked => { root.open(); }
             }
@@ -341,6 +345,21 @@ component DownloadCard inherits Rectangle {
                 compact: true;
                 text: "Ordner";
                 clicked => { root.folder(); }
+            }
+        }
+        if !root.select-mode && item.state == "watch" : HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            PillButton {
+                compact: true;
+                text: item.resume-ms > 0 ? "Weiterschauen" : "Abspielen";
+                kind: "filled";
+                clicked => { root.play(); }
+            }
+            PillButton {
+                compact: true;
+                text: "Herunterladen";
+                clicked => { root.download(); }
             }
         }
         if !root.select-mode : HorizontalLayout {
@@ -530,6 +549,8 @@ export component AppWindow inherits Window {
     in property <bool> add-single: true;
     /// mindestens ein Video-Link: Qualitaet waehlbar (Index wie Quality::ALL)
     in property <bool> add-video;
+    /// genau ein Video-Link: kann gestreamt werden
+    in property <bool> add-playable;
     in-out property <int> add-quality;
     in property <string> add-info;
     in property <string> add-warning;
@@ -541,6 +562,8 @@ export component AppWindow inherits Window {
     in-out property <string> clip-link;
 
     callback add-download();
+    callback add-play();
+    callback play-item(string);
     callback add-text-edited(string);
     callback check-target();
     callback rename-free();
@@ -550,7 +573,8 @@ export component AppWindow inherits Window {
     callback retry(string);
     callback remove(string, bool);
     callback share(string);
-    callback open-file(string);
+    // Pfad, Startposition in Millisekunden
+    callback open-file(string, int);
     // ---- Auswahl
     in-out property <bool> select-mode;
     in property <int> selected-count;
@@ -786,7 +810,12 @@ export component AppWindow inherits Window {
                         retry => { root.retry(item.id); }
                         remove => { root.remove-id = item.id; }
                         share => { root.share(item.url); }
-                        open => { root.open-file(item.path); }
+                        open => { root.open-file(item.path, item.resume-ms); }
+                        play => { root.play-item(item.id); }
+                        download => {
+                            root.add-text = item.url;
+                            root.page = 1;
+                        }
                         folder => { root.open-folder(item.path); }
                         move(how) => { root.move(item.id, how); }
                     }
@@ -973,6 +1002,12 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         padding-top: 4px;
+                        spacing: 8px;
+                        if root.add-playable : PillButton {
+                            text: "Abspielen";
+                            kind: "tonal";
+                            clicked => { root.add-play(); }
+                        }
                         PillButton {
                             text: root.add-warning != "" ? "Trotzdem starten" : "Download starten";
                             kind: "filled";

@@ -34,6 +34,10 @@ fn main() {
         .run()
     });
     for u in std::env::args().skip(1) {
+        if std::env::var("PLAY").is_ok() {
+            tx.send(Cmd::Play(u, None)).unwrap();
+            continue;
+        }
         tx.send(Cmd::Add(u, AddOpts { wifi_only: std::env::var("WIFIONLY").is_ok(), quality: std::env::var("QUALITY").ok().and_then(|q| ferrodl::video::Quality::ALL.into_iter().find(|x| x.arg() == q)), ..Default::default() })).unwrap();
     }
     if std::env::var("TOGGLE").is_ok() {

@@ -30,6 +30,13 @@ per JSON-RPC gesteuert.
   Überlappende Segmente werden zusammengefasst. Ist die API nicht erreichbar, wird das Video unverändert gespeichert.
   Weil ohne Neukodierung nur an Keyframes geschnitten werden kann, bleibt manchmal ein Rest von wenigen Sekunden.
 - **Container** MKV (Standard, verträgt jeden Codec) oder MP4.
+- **Streamen ohne Download:** „Abspielen“ im Hinzufügen-Dialog oder „Mit FerroDL abspielen“ im Teilen-Menü
+  startet das Video direkt in [mpv](https://github.com/mpv-android/mpv-android). Die zu schneidenden
+  SponsorBlock-Stellen fehlen dabei sekundengenau (*Markieren* gibt es nur beim Herunterladen). FerroDL reicht
+  die Daten über einen kleinen Server weiter, der nur auf dem Gerät und nur mit zufälliger Adresse erreichbar
+  ist (`src/stream.rs`), und erneuert abgelaufene Links während der Wiedergabe.
+- **Weiterschauen:** Beim Schließen meldet mpv die Position; Streams und fertige Dateien starten beim
+  nächsten Mal dort. Die letzten 50 gestreamten Videos stehen in der Liste.
 - Abgelaufene Stream-Links werden automatisch neu aufgelöst. Fehler stehen direkt auf der Karte.
 - **Statistik** in den Einstellungen: Videos, geladene Datenmenge, eingesparte Zeit pro Kategorie.
 
@@ -113,6 +120,7 @@ per JSON-RPC gesteuert.
 | `src/manager.rs` | Worker-Thread: Befehle, Polling, Fallback-Logik, Multilink-Umschalten |
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
 | `src/chunked.rs` | Abschnitts-Downloader für YouTube (Sicherheitsregeln oben in der Datei) |
+| `src/stream.rs` | Lokaler Server fürs Streaming an mpv |
 | `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt, Statistik |
 | `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
 | `src/lib.rs` | UI-Anbindung, Einstellungen, `android_main` |

@@ -7,6 +7,7 @@ mod android_share;
 #[cfg(all(target_os = "android", ndk_hash_memory_shim))]
 mod ndk_shim;
 pub mod probe;
+pub mod stream;
 pub mod video;
 mod add_dialog;
 
@@ -134,6 +135,7 @@ fn to_item(r: manager::Row) -> DownloadItem {
         links: r.links.into(),
         mobile_share: r.mobile_share,
         path: r.path.into(),
+        resume_ms: r.resume_ms as i32,
     }
 }
 
@@ -303,6 +305,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             }
         }
     });
+    ui.on_play_item({ let s = send.clone(); move |id| s(Cmd::PlayItem(id.to_string())) });
     ui.on_pause_all({ let s = send.clone(); move || s(Cmd::PauseAll) });
     ui.on_resume_all({ let s = send.clone(); move || s(Cmd::ResumeAll) });
     ui.on_clear_finished({ let s = send.clone(); move || s(Cmd::ClearFinished) });
@@ -337,9 +340,11 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     });
     ui.on_open_file({
         let weak = ui.as_weak();
-        move |path| {
+        move |path, position| {
             #[cfg(target_os = "android")]
-            let r = android_share::open_file(&path);
+            let r = android_share::open_file(&path, position);
+            #[cfg(not(target_os = "android"))]
+            let _ = position;
             #[cfg(not(target_os = "android"))]
             let r: Result<(), String> = Err(format!("Datei: {path}"));
             if let (Err(e), Some(ui)) = (r, weak.upgrade()) {
@@ -363,6 +368,8 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     // Per "Teilen" aus anderen Apps empfangene Links abholen
     let share_timer = slint::Timer::default();
     {
+        #[cfg(target_os = "android")]
+        let play = send.clone();
         let weak = ui.as_weak();
         share_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(600), move || {
             // Geteilte Links gehoeren der neuesten Instanz (eine aeltere kann kurz parallel
@@ -375,6 +382,15 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             if let (Some(text), Some(ui)) = (android_share::take_shared_text(), weak.upgrade()) {
                 ui.set_add_text(extract_links(&text).into());
                 ui.set_page(1);
+            }
+            // "Mit FerroDL abspielen" im Teilen-Menue: ohne Dialog streamen
+            #[cfg(target_os = "android")]
+            if let (Some(text), Some(ui)) = (android_share::take_play_text(), weak.upgrade()) {
+                let links = extract_links(&text);
+                if let Some(url) = links.split_whitespace().next() {
+                    play(Cmd::Play(url.to_string(), None));
+                }
+                ui.set_page(0);
             }
             // neuer Link in der Zwischenablage -> Banner (nur wenn man gerade die Liste sieht)
             #[cfg(target_os = "android")]

@@ -12,6 +12,11 @@
     <!-- Geraet bei ausgeschaltetem Display wach halten, nur solange etwas laedt -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- pruefen, ob mpv installiert ist (Streaming) -->
+    <queries>
+        <package android:name="is.xyz.mpv" />
+    </queries>
+
     <!-- extractNativeLibs: aria2c/ffmpeg muessen als Dateien vorliegen, sonst nicht ausfuehrbar -->
     <application
         android:label="FerroDL"
@@ -37,13 +42,26 @@
             </intent-filter>
         </activity>
 
+        <!-- Zweiter Teilen-Eintrag: Video sofort in mpv streamen -->
+        <activity-alias
+            android:name=".PlayShare"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="Mit FerroDL abspielen">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Antippen von "Download fertig" oeffnet die Datei -->
         <activity
             android:name=".OpenActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- "Oeffnen": gibt nur vom Nutzer gewaehlte Downloads lesend an andere Apps -->
         <provider

@@ -141,7 +141,7 @@ public class DownloadService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
         return b.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("FerroDL lädt herunter")
+                .setContentTitle("FerroDL ist aktiv")
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setOngoing(true)

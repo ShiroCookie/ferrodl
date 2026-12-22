@@ -18,6 +18,7 @@ public class OpenActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) return; // Player laeuft schon, nur neu aufgebaut
         String path = getIntent().getStringExtra(PATH);
         File f = path == null ? null : new File(path);
         String error = null;
@@ -29,13 +30,21 @@ public class OpenActivity extends Activity {
                 if (v == null) {
                     error = "Datei kann nicht geöffnet werden";
                 } else {
-                    startActivity(v);
+                    Player.start(this, v, path, 0);
+                    return; // wartet unsichtbar auf die Rueckmeldung
                 }
             } catch (ActivityNotFoundException e) {
                 error = "Keine App zum Öffnen gefunden (" + v.getType() + ")";
             }
         }
         if (error != null) Toast.makeText(getApplicationContext(), error, Toast.LENGTH_LONG).show();
+        finish();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == Player.REQUEST) Player.finished(this, result, data);
         finish();
     }
 }

@@ -64,20 +64,23 @@ pub fn init() {
 
 /// Text, den eine andere App per "Teilen" an FerroDL geschickt hat (einmalig).
 pub fn take_shared_text() -> Option<String> {
-    call_static(|env, class| {
-        let v = env.call_static_method(class, "takeSharedText", "()Ljava/lang/String;", &[])?.l()?;
-        if v.is_null() {
-            return Ok(None);
-        }
-        Ok(Some(env.get_string(&JString::from(v))?.into()))
-    })
-    .flatten()
+    take("takeSharedText")
+}
+
+/// Geteilt ueber "Mit FerroDL abspielen" (einmalig).
+pub fn take_play_text() -> Option<String> {
+    take("takePlayText")
 }
 
 /// Neuer Text mit Link aus der Zwischenablage (einmalig, siehe MainActivity.onWindowFocusChanged).
 pub fn take_new_clip() -> Option<String> {
+    take("takeNewClip")
+}
+
+/// Statische Java-Methode ohne Parameter, die einen Text oder null liefert
+fn take(method: &str) -> Option<String> {
     call_static(|env, class| {
-        let v = env.call_static_method(class, "takeNewClip", "()Ljava/lang/String;", &[])?.l()?;
+        let v = env.call_static_method(class, method, "()Ljava/lang/String;", &[])?.l()?;
         if v.is_null() {
             return Ok(None);
         }
@@ -117,16 +120,37 @@ pub fn share_text(text: &str) -> bool {
 }
 
 /// Fertigen Download mit einer passenden App oeffnen. Err = Fehlertext fuer die Anzeige.
-pub fn open_file(path: &str) -> Result<(), String> {
+/// `position`: ab dieser Stelle (Millisekunden).
+pub fn open_file(path: &str, position: i32) -> Result<(), String> {
     call_static(|env, class| {
         let s = env.new_string(path)?;
-        let v = env.call_static_method(class, "openFile", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&s)])?.l()?;
+        let v = env.call_static_method(class, "openFile", "(Ljava/lang/String;I)Ljava/lang/String;", &[JValue::Object(&s), JValue::Int(position)])?.l()?;
         if v.is_null() {
             return Ok(Ok(()));
         }
         Ok(Err(env.get_string(&JString::from(v))?.into()))
     })
     .unwrap_or_else(|| Err("Öffnen nicht möglich".into()))
+}
+
+/// Stream (Adresse aus stream.rs) in mpv abspielen, ab `position` Millisekunden.
+pub fn play_stream(url: &str, title: &str, position: u64) -> Result<(), String> {
+    call_static(|env, class| {
+        let (u, t) = (env.new_string(url)?, env.new_string(title)?);
+        let v = env
+            .call_static_method(
+                class,
+                "playStream",
+                "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+                &[JValue::Object(&u), JValue::Object(&t), JValue::Int(position as i32)],
+            )?
+            .l()?;
+        if v.is_null() {
+            return Ok(Ok(()));
+        }
+        Ok(Err(env.get_string(&JString::from(v))?.into()))
+    })
+    .unwrap_or_else(|| Err("Abspielen nicht möglich".into()))
 }
 
 /// Ordner im Dateimanager zeigen. Err = Fehlertext fuer die Anzeige.

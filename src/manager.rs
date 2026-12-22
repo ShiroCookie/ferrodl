@@ -18,6 +18,7 @@ mod fast;
 mod history;
 mod jobs;
 mod notify;
+mod watch;
 use jobs::VideoJob;
 
 /// Zaehlt Manager-Instanzen: ein im Hintergrund weiterlaufender Manager raeumt das Feld,
@@ -110,6 +111,10 @@ pub enum Cmd {
     /// Nachbearbeitung (SponsorBlock + ffmpeg) fertig
     VideoProcessed { key: String, result: Result<jobs::Processed, String> },
     VideoSettings(crate::video::VideoSettings),
+    /// Video streamen: neuer Link bzw. Eintrag aus der Liste
+    Play(String, Option<crate::video::Quality>),
+    PlayItem(String),
+    PlayReady { id: String, result: Result<watch::Prepared, String> },
     /// Thread beenden und aria2 herunterfahren (Desktop)
     Quit,
     /// UI geschlossen, aria2 weiterlaufen lassen. Android: der Manager arbeitet im
@@ -138,6 +143,8 @@ pub struct Row {
     pub path: String,
     /// endgueltig fehlgeschlagen (kein automatischer neuer Versuch geplant)
     pub failed: bool,
+    /// gemerkte Position im Video (Millisekunden)
+    pub resume_ms: u64,
 }
 
 pub struct Snapshot {
@@ -203,6 +210,8 @@ pub struct Manager {
     fast: HashMap<String, fast::FastPart>,
     /// fertige Downloads (bleiben ueber Neustarts erhalten)
     history: Vec<history::HistItem>,
+    /// gestreamte Videos und gemerkte Positionen
+    watch: watch::Watch,
 }
 
 impl Manager {
@@ -244,6 +253,7 @@ impl Manager {
             jobs: Vec::new(),
             fast: HashMap::new(),
             history: Vec::new(),
+            watch: Default::default(),
         }
     }
 
@@ -329,6 +339,7 @@ impl Manager {
         }
         self.load_jobs();
         self.load_history();
+        self.load_watch();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -508,6 +519,10 @@ impl Manager {
                 self.info.insert(new, if old_info.is_empty() { "Erneut gestartet".into() } else { old_info });
             }
             Cmd::Remove(gid, delete) => {
+                if Self::is_watch(&gid) {
+                    self.watch_remove(&gid);
+                    return Ok(());
+                }
                 if history::is_history(&gid) {
                     self.history_remove(&gid, delete);
                     return Ok(());
@@ -558,6 +573,9 @@ impl Manager {
             }
             Cmd::VideoExtracted { key, result } => self.video_extracted(key, result)?,
             Cmd::VideoProcessed { key, result } => self.video_processed(key, result),
+            Cmd::Play(url, quality) => self.play_url(url, quality)?,
+            Cmd::PlayItem(id) => self.play_item(&id)?,
+            Cmd::PlayReady { id, result } => self.play_ready(id, result),
             Cmd::VideoSettings(v) => self.settings.video = v,
             Cmd::Quit | Cmd::Detach => {}
         }
@@ -926,8 +944,11 @@ impl Manager {
         // fertige Videos und Verlauf gemeinsam, neueste zuerst
         let mut finished = job_done;
         finished.extend(self.history_rows());
+        self.poll_player();
+        finished.extend(self.watch_rows());
         finished.sort_by(|a, b| b.0.cmp(&a.0));
         rows.extend(finished.into_iter().map(|(_, r)| r));
+        self.add_resume(&mut rows);
         self.notify_changes(&rows);
 
         let global = match self.aria.call("aria2.getGlobalStat", vec![]) {
@@ -959,10 +980,13 @@ impl Manager {
                 .count()
             + self.probing.len()
             // Video wird aufgeloest oder nachbearbeitet
-            + self.jobs_busy();
+            + self.jobs_busy()
+            + self.watch_preparing();
+        let (streaming, stream_busy) = crate::stream::activity();
         // Beim Warten auf Netz/WLAN darf das Geraet schlafen
         self.awake = loading > 0
             || fast_busy
+            || stream_busy
             || self.retry.keys().any(|g| {
                 self.net.available && (self.net.wifi || !self.meta.get(g).is_some_and(|m| m.wifi_only))
             });
@@ -972,7 +996,10 @@ impl Manager {
             + self.retry.len()
             // eigener Abschnitts-Downloader (YouTube)
             + fast_running;
-        self.service_text = global.clone();
+        let only_stream = streaming && self.running == 0;
+        // mpv holt die Daten ueber FerroDL: solange im Hintergrund weiterlaufen
+        self.running += streaming as usize;
+        self.service_text = if only_stream { "Video wird an den Player übertragen".into() } else { global.clone() };
         self.report_service(false);
         let multilink = self.multilink_status();
         (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink });
@@ -1137,7 +1164,7 @@ impl Manager {
         // Oeffnen: nur fertige Einzeldateien (Torrents haben einen Ordner)
         let open_path = if status == "complete" && v["bittorrent"].is_null() { path.to_string() } else { String::new() };
         let failed = status == "error" && !self.retry.contains_key(&gid);
-        Row { id: gid, failed, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error, path: open_path }
+        Row { id: gid, failed, name, url, links, mobile_share, state: status, state_text, progress, sizes, speed: speed_s, eta, info, error, path: open_path, resume_ms: 0 }
     }
 }
 

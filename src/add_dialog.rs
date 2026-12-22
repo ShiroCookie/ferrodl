@@ -82,6 +82,27 @@ fn check_target(ui: &AppWindow) {
     ui.set_add_warning(warning.into());
 }
 
+/// Im Dialog gewaehlte Qualitaet (nur bei Video-Links)
+fn chosen_quality(ui: &AppWindow) -> Option<crate::video::Quality> {
+    ui.get_add_video().then(|| crate::video::Quality::ALL.get(ui.get_add_quality() as usize).copied()).flatten()
+}
+
+/// Dialog leeren und zurueck zur Liste
+fn reset(ui: &AppWindow) {
+    with(|s| s.auto_name.clear());
+    ui.set_add_text("".into());
+    ui.set_add_name("".into());
+    ui.set_add_dir("".into());
+    ui.set_add_wifi_only(false);
+    // die Wahl gilt nur fuer diesen Download
+    ui.set_add_quality(ui.get_set_video_quality());
+    ui.set_add_overwrite(false);
+    ui.set_add_exists(false);
+    ui.set_add_warning("".into());
+    ui.set_add_info("".into());
+    ui.set_page(0);
+}
+
 pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: PathBuf) {
     set_default_dir(default_dir);
 
@@ -97,6 +118,7 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
         });
         let is_video = list.len() == 1 && crate::video::is_video_url(&list[0]);
         ui.set_add_single(list.len() <= 1 && !is_video);
+        ui.set_add_playable(is_video);
         ui.set_add_video(list.iter().any(|l| crate::video::is_video_url(l)));
         let auto = with(|s| s.auto_name.clone());
         if is_video {
@@ -177,6 +199,15 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
     });
 
     let weak = ui.as_weak();
+    let play = send.clone();
+    ui.on_add_play(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(url) = links(&ui.get_add_text()).into_iter().next() else { return };
+        play(Cmd::Play(url, chosen_quality(&ui)));
+        reset(&ui);
+    });
+
+    let weak = ui.as_weak();
     ui.on_add_download(move || {
         let Some(ui) = weak.upgrade() else { return };
         let text = ui.get_add_text().trim().to_string();
@@ -191,25 +222,11 @@ pub fn wire(ui: &AppWindow, send: impl Fn(Cmd) + Clone + 'static, default_dir: P
             dir: (!dir.is_empty()).then(|| PathBuf::from(dir)),
             wifi_only: ui.get_add_wifi_only(),
             overwrite: ui.get_add_exists() && ui.get_add_overwrite(),
-            quality: ui
-                .get_add_video()
-                .then(|| crate::video::Quality::ALL.get(ui.get_add_quality() as usize).copied())
-                .flatten(),
+            quality: chosen_quality(&ui),
             space_confirmed: !ui.get_add_warning().is_empty(),
             ..Default::default()
         };
         send(Cmd::Add(text, opts));
-        with(|s| s.auto_name.clear());
-        ui.set_add_text("".into());
-        ui.set_add_name("".into());
-        ui.set_add_dir("".into());
-        ui.set_add_wifi_only(false);
-        // die Wahl gilt nur fuer diesen Download
-        ui.set_add_quality(ui.get_set_video_quality());
-        ui.set_add_overwrite(false);
-        ui.set_add_exists(false);
-        ui.set_add_warning("".into());
-        ui.set_add_info("".into());
-        ui.set_page(0);
+        reset(&ui);
     });
 }

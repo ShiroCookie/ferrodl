@@ -21,6 +21,8 @@ import android.os.Bundle;
  */
 public class MainActivity extends NativeActivity {
     private static String pending;
+    /** Geteilt ueber den Eintrag "Mit FerroDL abspielen". */
+    private static String pendingPlay;
     /** Application-Context: bleibt gueltig, wenn die Activity geschlossen wird. */
     private static volatile Context appContext;
     /** Sichtbare Activity (fuer das Teilen-Menue), null wenn keine existiert. */
@@ -124,7 +126,15 @@ public class MainActivity extends NativeActivity {
         String action = i.getAction();
         if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             CharSequence t = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            if (t != null) put(t.toString());
+            if (t == null) return;
+            // Welcher Teilen-Eintrag gewaehlt wurde, steht im Namen des Alias (Manifest)
+            if (i.getComponent() != null && i.getComponent().getClassName().endsWith(".PlayShare")) {
+                synchronized (MainActivity.class) {
+                    pendingPlay = t.toString();
+                }
+            } else {
+                put(t.toString());
+            }
         } else if (Intent.ACTION_VIEW.equals(action) && i.getDataString() != null) {
             put(i.getDataString());
         }
@@ -135,6 +145,48 @@ public class MainActivity extends NativeActivity {
         String s = pending;
         pending = null;
         return s;
+    }
+
+    /** Wird aus Rust abgefragt; liefert einen Link zum sofortigen Abspielen genau einmal. */
+    public static synchronized String takePlayText() {
+        String s = pendingPlay;
+        pendingPlay = null;
+        return s;
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == Player.REQUEST) Player.finished(this, result, data);
+    }
+
+    /**
+     * Aus Rust: Stream in mpv abspielen. Nur mpv versteht die Abspielliste (Schnitte, getrennte
+     * Tonspur), deshalb keine App-Auswahl. Rueckgabe: null bei Erfolg, sonst Fehlertext.
+     */
+    public static String playStream(String url, String title, int position) {
+        final MainActivity a = current;
+        if (a == null || !visible) return "Bereit, aber FerroDL war nicht im Vordergrund. Bitte noch einmal auf „Abspielen“ tippen.";
+        final Intent v = new Intent(Intent.ACTION_VIEW);
+        v.setDataAndType(Uri.parse(url), "video/*");
+        v.setPackage("is.xyz.mpv");
+        v.putExtra("title", title);
+        try {
+            a.getPackageManager().getPackageInfo("is.xyz.mpv", 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "Zum Abspielen wird die App mpv gebraucht (mpv-android, z. B. aus F-Droid).";
+        }
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Player.start(a, v, url, position);
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(a, "mpv lässt sich nicht starten", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        return null;
     }
 
     /** Aus Rust (Worker-Thread): Video-Link aufloesen, Antwort als JSON (siehe VideoExtractor). */
@@ -171,10 +223,10 @@ public class MainActivity extends NativeActivity {
     }
 
     /**
-     * Aus Rust: fertigen Download mit einer passenden App oeffnen (z. B. mpv).
+     * Aus Rust: fertigen Download mit einer passenden App oeffnen (z. B. mpv), ab position (ms).
      * Rueckgabe: null bei Erfolg, sonst Fehlertext.
      */
-    public static String openFile(String path) {
+    public static String openFile(final String path, final int position) {
         final MainActivity a = current;
         if (a == null) return "App ist nicht im Vordergrund";
         File f = new File(path);
@@ -185,7 +237,7 @@ public class MainActivity extends NativeActivity {
             @Override
             public void run() {
                 try {
-                    a.startActivity(v);
+                    Player.start(a, v, path, position);
                 } catch (ActivityNotFoundException e) {
                     Toast.makeText(a, "Keine App zum Öffnen gefunden (" + v.getType() + ")", Toast.LENGTH_LONG).show();
                 }
