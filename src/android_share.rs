@@ -94,6 +94,14 @@ pub fn take_import() -> Option<String> {
     take("takeImport")
 }
 
+/// Geraetename wie "Pixel 9" (zur Anzeige im Sync-Server)
+pub fn device_model() -> Option<String> {
+    call_static(|env, _| {
+        let v = env.get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")?.l()?;
+        Ok(env.get_string(&JString::from(v))?.into())
+    })
+}
+
 /// Dateiauswahl fuer den Abo-Import oeffnen
 pub fn pick_import() -> bool {
     call_static(|env, class| env.call_static_method(class, "pickImport", "()Z", &[])?.z()).unwrap_or(false)

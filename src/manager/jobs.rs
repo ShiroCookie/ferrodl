@@ -4,7 +4,7 @@
 use super::fast::{self, is_fast};
 use super::{fmt_eta, human, new_gid, num, url_name, AddOpts, Cmd, Manager, Meta, Row};
 use crate::probe::free_name_except;
-use crate::video::{self, PartFile, Quality, Stats, VideoInfo};
+use crate::video::{self, PartFile, Quality, VideoInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,9 @@ pub(super) struct VideoJob {
     /// fertig seit (Unix-Sekunden), zum Sortieren mit dem Verlauf
     #[serde(default)]
     finished: u64,
+    /// herausgeschnittene Bereiche (Zeit im Original)
+    #[serde(default)]
+    cuts: Vec<(f64, f64)>,
 }
 
 /// Ergebnis des Nachbearbeitungs-Threads
@@ -65,14 +68,19 @@ pub struct Processed {
     path: PathBuf,
     note: String,
     removed: f64,
-    removed_count: usize,
-    by_category: Vec<(String, f64)>,
+    cuts: Vec<(f64, f64)>,
+    /// SponsorBlock-Segmente mit Aktion; None = nicht abgefragt oder nicht erreichbar
+    segments: Option<Vec<(video::Segment, video::SbAction)>>,
 }
 
 impl VideoJob {
     /// YouTube-ID, sonst die Adresse (wie in subs.rs)
     pub(super) fn video_key(&self) -> String {
         self.info.as_ref().filter(|i| i.is_youtube()).map_or_else(|| crate::subs::key_of(&self.url), |i| i.id.clone())
+    }
+
+    pub(super) fn cuts(&self) -> &[(f64, f64)] {
+        &self.cuts
     }
 
     pub(super) fn state(&self) -> &JobState {
@@ -196,6 +204,7 @@ impl Manager {
                 note: String::new(),
                 refreshes: 0,
                 finished: 0,
+                cuts: Vec::new(),
             },
         );
         self.save_jobs();
@@ -484,28 +493,61 @@ impl Manager {
             let result = video::postprocess(&ffmpeg, &parts, &info.title, info.duration, &segments, &settings, quality, &work, &dest)
                 .map(|r| {
                     let mut note = r.sb_note;
+                    let asked = info.is_youtube() && !settings.sb_wanted().is_empty() && sb_err.is_none();
                     if let Some(e) = sb_err {
                         note = format!("SponsorBlock nicht erreichbar, ungeschnitten gespeichert ({e})");
                     } else if note.is_empty() && info.is_youtube() && !settings.sb_wanted().is_empty() {
                         note = "Keine SponsorBlock-Segmente".into();
                     }
-                    let mut by_category: HashMap<String, f64> = HashMap::new();
-                    for s in &segments {
-                        if settings.sb_action(&s.category) == video::SbAction::Remove {
-                            *by_category.entry(s.category.clone()).or_default() += s.end - s.start;
-                        }
-                    }
                     Processed {
                         path: r.path,
                         note,
                         removed: r.removed,
-                        removed_count: r.removed_count,
-                        by_category: by_category.into_iter().collect(),
+                        cuts: r.cuts,
+                        segments: asked.then(|| segments.iter().map(|s| (s.clone(), settings.sb_action(&s.category))).collect()),
                     }
                 });
             let _ = std::fs::remove_dir_all(&work);
             let _ = tx.send(Cmd::VideoProcessed { key, result });
         });
+    }
+
+    /// Statistik: ein fertiger Download und was SponsorBlock dabei gefunden hat
+    fn record_download(&mut self, i: usize, p: &Processed) {
+        let j = &self.jobs[i];
+        let Some(info) = j.info.as_ref() else { return };
+        let now = super::history::now_secs();
+        let (id, title) = (info.id.clone(), info.title.clone());
+        let key = format!("{now}/{id}");
+        // so nennt yt-dlp (und damit Hyperbolic) die Seiten
+        let site = match info.service.as_str() {
+            "YouTube" => "Youtube",
+            "SoundCloud" => "Soundcloud",
+            s => s,
+        };
+        let size = std::fs::metadata(&p.path).map_or(0, |m| m.len());
+        let download = json!({
+            "timestamp": now, "id": id, "title": title, "site": site,
+            "duration": (info.duration - p.removed).max(0.0), "bytes": size,
+        });
+        let sponsor = p.segments.as_ref().map(|list| {
+            let list: Vec<Value> = list.iter()
+                .map(|(s, a)| json!({ "category": s.category, "start": s.start, "end": s.end, "action": a }))
+                .collect();
+            json!({
+                "timestamp": now, "id": id, "title": title, "url": crate::subs::url_of(&j.video_key()),
+                "duration": info.duration, "segments": list,
+            })
+        });
+        self.record("download", &key, download);
+        if let Some(sponsor) = sponsor {
+            // erneuter Download desselben Videos ersetzt die alte Auswertung
+            let old: Vec<String> = self.sync.store.all("sponsor").filter(|(_, e)| e.own && e.data["id"] == id.as_str()).map(|(k, _)| k.clone()).collect();
+            for k in old.iter().filter(|k| **k != key) {
+                self.record("sponsor", k, Value::Null);
+            }
+            self.record("sponsor", &key, sponsor);
+        }
     }
 
     pub(super) fn video_processed(&mut self, key: String, result: Result<Processed, String>) {
@@ -525,18 +567,11 @@ impl Manager {
                 if let Some(work) = parts.first().and_then(|p| p.file.path.parent()) {
                     remove_work_if_empty(work);
                 }
-                let mut stats = Stats::load(&self.settings.data_dir);
-                stats.videos += 1;
-                stats.bytes += std::fs::metadata(&p.path).map(|m| m.len()).unwrap_or(0);
-                stats.saved_secs += p.removed;
-                stats.cut_segments += p.removed_count as u64;
-                for (c, s) in p.by_category {
-                    *stats.by_category.entry(c).or_default() += s;
-                }
-                stats.save(&self.settings.data_dir);
+                self.record_download(i, &p);
                 let j = &mut self.jobs[i];
                 j.dest = Some(p.path);
                 j.note = p.note;
+                j.cuts = p.cuts;
                 j.state = JobState::Done;
                 j.finished = super::history::now_secs();
             }

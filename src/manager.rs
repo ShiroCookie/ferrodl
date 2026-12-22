@@ -18,6 +18,8 @@ mod fast;
 mod history;
 mod jobs;
 mod notify;
+pub mod stats;
+pub mod sync;
 pub mod videos;
 mod watch;
 use jobs::VideoJob;
@@ -88,6 +90,11 @@ const NET_CODES: &[&str] = &["2", "6", "19", "29"];
 /// automatische Wiederholungen je Download
 const MAX_RETRIES: u32 = 8;
 
+/// Unix-Zeit in Millisekunden
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs((10u64 << attempt.min(6)).min(600))
 }
@@ -116,6 +123,8 @@ pub enum Cmd {
     Play(String, Option<crate::video::Quality>),
     /// Tab "Videos"
     Videos(videos::VideoCmd),
+    /// Abgleich mit Hyperbolic, Statistik
+    Sync(sync::SyncCmd),
     PlayReady { id: String, result: Result<watch::Prepared, String> },
     /// Thread beenden und aria2 herunterfahren (Desktop)
     Quit,
@@ -156,6 +165,8 @@ pub struct Snapshot {
     pub multilink: String,
     /// Tab "Videos", nur wenn sich etwas geaendert hat
     pub videos: Option<videos::VideosView>,
+    pub stats: Option<stats::StatsView>,
+    pub sync: sync::SyncView,
 }
 
 /// aria2-Fehlercodes, bei denen weniger Verbindungen nichts bringen
@@ -217,6 +228,7 @@ pub struct Manager {
     /// gestreamte Videos und gemerkte Positionen
     watch: watch::Watch,
     videos: videos::Videos,
+    sync: sync::Sync,
 }
 
 impl Manager {
@@ -260,6 +272,7 @@ impl Manager {
             history: Vec::new(),
             watch: Default::default(),
             videos: Default::default(),
+            sync: Default::default(),
         }
     }
 
@@ -347,6 +360,7 @@ impl Manager {
         self.load_history();
         self.load_watch();
         self.load_subs();
+        self.load_sync();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -578,6 +592,7 @@ impl Manager {
             Cmd::VideoProcessed { key, result } => self.video_processed(key, result),
             Cmd::Play(url, quality) => self.play_url(url, quality)?,
             Cmd::Videos(c) => self.video_cmd(c)?,
+            Cmd::Sync(c) => self.sync_cmd(c)?,
             Cmd::PlayReady { id, result } => self.play_ready(id, result),
             Cmd::VideoSettings(v) => self.settings.video = v,
             Cmd::Quit | Cmd::Detach => {}
@@ -819,6 +834,8 @@ impl Manager {
                     message: Some(e),
                     multilink: String::new(),
                     videos: None,
+                    stats: None,
+                    sync: Default::default(),
                 });
                 return;
             }
@@ -1007,7 +1024,9 @@ impl Manager {
         let multilink = self.multilink_status();
         self.videos_tick();
         let videos = self.videos_view();
-        (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink, videos });
+        self.sync_tick();
+        let (stats, sync) = (self.stats_view(), self.sync_view());
+        (self.on_update)(Snapshot { rows, global, message: self.pending_msg.take(), multilink, videos, stats, sync });
     }
 
     fn multilink_status(&mut self) -> String {

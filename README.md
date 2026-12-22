@@ -38,7 +38,6 @@ per JSON-RPC gesteuert.
 - **Weiterschauen:** Beim Schließen meldet mpv die Position; Streams und fertige Dateien starten beim
   nächsten Mal dort. Die letzten 50 gestreamten Videos stehen in der Liste.
 - Abgelaufene Stream-Links werden automatisch neu aufgelöst. Fehler stehen direkt auf der Karte.
-- **Statistik** in den Einstellungen: Videos, geladene Datenmenge, eingesparte Zeit pro Kategorie.
 
 ### Tab „Videos“ (nach dem Vorbild von [Hyperbolic](https://github.com/ShiroCookie/hyperbolic))
 
@@ -51,6 +50,19 @@ per JSON-RPC gesteuert.
 - Kein YouTube-Konto nötig: Neue Videos kommen aus dem öffentlichen RSS-Feed je Kanal (je 15 Videos, ohne
   Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Abos und Merkliste
   liegen nur auf dem Gerät (`subs.json`), Vorschaubilder kommen von `i.ytimg.com`.
+
+### Statistik und Sync
+
+- **Statistik:** gesparte Zeit durch SponsorBlock, geladene und gestreamte Videos, Datenmenge, Aufteilung nach
+  Seite und Kategorie, zuletzt geschnittene Videos.
+- **Sync mit [Hyperbolic](https://github.com/ShiroCookie/hyperbolic)** über den eigenen Sync-Server (dort
+  `sync-server/`): Abos, „Später ansehen“, Gesehenes, die Stelle im Video und die Statistik. Einrichten unter
+  Einstellungen → „Sync mit Hyperbolic“ mit dem Kopplungslink (`https://server/#key=…`) oder mit Adresse und
+  Zugangsschlüssel.
+- Abgeglichen wird beim Öffnen, kurz nach jeder Änderung und alle drei Minuten, solange die App offen ist.
+  Ohne Netz werden Änderungen gemerkt und nachgereicht. Beim ersten Verbinden wird nichts überschrieben.
+- Außerhalb des eigenen Netzes oder VPNs nur mit `https://` benutzen: Bei `http://` geht der Schlüssel
+  unverschlüsselt durchs Netz.
 
 ### Allgemein
 
@@ -134,8 +146,11 @@ per JSON-RPC gesteuert.
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
 | `src/chunked.rs` | Abschnitts-Downloader für YouTube (Sicherheitsregeln oben in der Datei) |
 | `src/stream.rs` | Lokaler Server fürs Streaming an mpv |
-| `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt, Statistik |
+| `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt |
 | `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
+| `src/subs.rs`, `src/manager/videos.rs` | Abos und Tab „Videos“ |
+| `src/sync.rs`, `src/manager/sync.rs` | Einträge für Sync und Statistik, Abgleich mit dem Server |
+| `src/manager/stats.rs` | Zahlen der Statistikseite |
 | `src/lib.rs` | UI-Anbindung, Einstellungen, `android_main` |
 | `src/android_share.rs` | JNI-Brücke zum Teilen |
 | `app/src/main/java/…/VideoExtractor.java` | NewPipeExtractor-Anbindung (per JNI aufgerufen) |

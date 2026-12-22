@@ -11,7 +11,7 @@ use crate::video::{self, Quality, VideoInfo};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,8 @@ struct Session {
     refreshed: Mutex<(u64, Option<Instant>)>,
     closed: AtomicBool,
     open: AtomicUsize,
+    /// an den Player gelieferte Bytes (Statistik)
+    served: AtomicU64,
     last: Mutex<Instant>,
 }
 
@@ -126,6 +128,7 @@ pub fn start(info: VideoInfo, url: &str, quality: Quality, keep: &[(f64, Option<
         refreshed: Mutex::new((0, None)),
         closed: AtomicBool::new(false),
         open: AtomicUsize::new(0),
+        served: AtomicU64::new(0),
         last: Mutex::new(Instant::now()),
     };
     let mut all = srv.sessions.lock().unwrap();
@@ -136,14 +139,19 @@ pub fn start(info: VideoInfo, url: &str, quality: Quality, keep: &[(f64, Option<
     Ok(format!("{base}/{id}"))
 }
 
-/// Player wurde geschlossen (`url` = Adresse aus `start`)
-pub fn stop(url: &str) {
-    let Some(srv) = SERVER.get() else { return };
+/// Player wurde geschlossen (`url` = Adresse aus `start`). Rueckgabe: gelieferte Bytes
+pub fn stop(url: &str) -> u64 {
+    let Some(srv) = SERVER.get() else { return 0 };
+    let mut bytes = 0;
     srv.sessions.lock().unwrap().retain(|t, s| {
         let hit = url.contains(t.as_str());
         s.closed.fetch_or(hit, Ordering::Relaxed);
+        if hit {
+            bytes += s.served.load(Ordering::Relaxed);
+        }
         !hit
     });
+    bytes
 }
 
 /// (Wiedergabe laeuft noch, es fliessen gerade Daten). Meldet sich der Player nie zurueck,
@@ -324,6 +332,7 @@ fn serve_part(s: &Session, i: usize, range: Option<(u64, Option<u64>)>, head: bo
                             // blockiert, solange mpv genug Vorrat hat (oder pausiert ist)
                             c.write_all(&buf[..n])?;
                             pos += n as u64;
+                            s.served.fetch_add(n as u64, Ordering::Relaxed);
                             *s.last.lock().unwrap() = Instant::now();
                         }
                         Err(e) => {

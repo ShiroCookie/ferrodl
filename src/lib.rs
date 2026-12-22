@@ -9,11 +9,12 @@ mod ndk_shim;
 pub mod probe;
 pub mod stream;
 pub mod subs;
+pub mod sync;
 mod thumbs;
 pub mod video;
 mod add_dialog;
 
-use manager::{videos::VideoCmd, Cmd, Manager, Settings, Snapshot};
+use manager::{sync::SyncCmd, videos::VideoCmd, Cmd, Manager, Settings, Snapshot};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::path::{Path, PathBuf};
@@ -211,6 +212,22 @@ fn update_videos(ui: &AppWindow, v: manager::videos::VideosView) {
     ui.set_channel_filter_name(v.channel_filter.into());
 }
 
+fn update_stats(ui: &AppWindow, v: manager::stats::StatsView) {
+    let sections: Vec<StatSection> = v
+        .sections
+        .into_iter()
+        .map(|s| {
+            let cards: Vec<StatCard> = s.cards.into_iter().map(|c| StatCard { label: c.label.into(), value: c.value.into(), hint: c.hint.into() }).collect();
+            let bars: Vec<StatBar> =
+                s.bars.into_iter().map(|b| StatBar { label: b.label.into(), value: b.value.into(), hint: b.hint.into(), share: b.share }).collect();
+            StatSection { title: s.title.into(), cards: ModelRc::new(VecModel::from(cards)), bars: ModelRc::new(VecModel::from(bars)) }
+        })
+        .collect();
+    ui.set_stats(ModelRc::new(VecModel::from(sections)));
+    ui.set_stats_saved(v.saved.into());
+    ui.set_stats_saved_hint(v.saved_hint.into());
+}
+
 /// Tab "Videos" zeigen: 0 = Start, 1 = Abos, 2 = Kanaele
 pub(crate) fn show_videos(ui: &AppWindow, tab: i32) {
     ui.set_page(3);
@@ -277,7 +294,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         video: cfg.video.clone(),
         ffmpeg: p.ffmpeg_bin.clone(),
     };
-    video_settings_ui(&ui, &cfg.video, &p.data_dir);
+    video_settings_ui(&ui, &cfg.video);
     ui.set_limit_labels(ModelRc::new(VecModel::from(
         LIMITS.iter().map(|b| SharedString::from(limit_label(*b))).collect::<Vec<_>>(),
     )));
@@ -319,6 +336,12 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                         if let Some(v) = snap.videos {
                             update_videos(&ui, v);
                         }
+                        if let Some(s) = snap.stats {
+                            update_stats(&ui, s);
+                        }
+                        ui.set_sync_server(snap.sync.server.into());
+                        ui.set_sync_status(snap.sync.status.into());
+                        ui.set_sync_error(snap.sync.error);
                         update_rows(ui.get_downloads(), snap.rows.into_iter().map(to_item).collect());
                         refresh_selection(&ui);
                     });
@@ -332,6 +355,8 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                     message: Some(e),
                     multilink: String::new(),
                     videos: None,
+                    stats: None,
+                    sync: Default::default(),
                 }),
             }
         });
@@ -418,6 +443,10 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_videos_visited({ let v = video.clone(); move || v(VideoCmd::Visited) });
     ui.on_unsubscribe({ let v = video.clone(); move |id| v(VideoCmd::Unsubscribe(id.to_string())) });
     ui.on_subscribe({ let v = video.clone(); move |t| v(VideoCmd::Subscribe(t.to_string())) });
+    ui.on_sync_connect({ let s = send.clone(); move |a, k| s(Cmd::Sync(SyncCmd::Connect(a.to_string(), k.to_string()))) });
+    ui.on_sync_disconnect({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::Disconnect)) });
+    ui.on_sync_now({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::Now)) });
+    ui.on_reset_stats({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::ResetStats)) });
     ui.on_import_channels({
         let weak = ui.as_weak();
         move || {
@@ -551,54 +580,6 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             s(Cmd::Multilink(on))
         }
     });
-    {
-        // Video-Einstellungen gelten sofort (wie Farbe/Toggles)
-        let apply = {
-            let s = send.clone();
-            let weak = ui.as_weak();
-            let cfg_path = cfg_path.clone();
-            let data_dir = p.data_dir.clone();
-            move |f: &dyn Fn(&mut video::VideoSettings)| {
-                let mut cfg = load_config(&cfg_path);
-                f(&mut cfg.video);
-                save_config(&cfg_path, &cfg);
-                if let Some(ui) = weak.upgrade() {
-                    video_settings_ui(&ui, &cfg.video, &data_dir);
-                }
-                s(Cmd::VideoSettings(cfg.video));
-            }
-        };
-        let a = apply.clone();
-        ui.on_video_quality(move |i| {
-            a(&|v| v.quality = video::Quality::ALL[(i.max(0) as usize).min(video::Quality::ALL.len() - 1)])
-        });
-        let a = apply.clone();
-        ui.on_video_container(move |i| {
-            a(&|v| v.container = video::Container::ALL[(i.max(0) as usize).min(video::Container::ALL.len() - 1)])
-        });
-        let a = apply.clone();
-        ui.on_sb_action(move |cat, act| {
-            let act = video::SbAction::ALL[(act.max(0) as usize).min(2)];
-            a(&|v| {
-                let cats: Vec<&str> = if cat < 0 {
-                    video::SB_CATEGORIES.iter().map(|(k, _)| *k).collect()
-                } else {
-                    video::SB_CATEGORIES.get(cat as usize).map(|(k, _)| *k).into_iter().collect()
-                };
-                for c in cats {
-                    v.sponsor_actions.insert(c.to_string(), act);
-                }
-            })
-        });
-        let weak = ui.as_weak();
-        let data_dir = p.data_dir.clone();
-        let cfg_path = cfg_path.clone();
-        ui.on_refresh_stats(move || {
-            if let Some(ui) = weak.upgrade() {
-                video_settings_ui(&ui, &load_config(&cfg_path).video, &data_dir);
-            }
-        });
-    }
     ui.on_save_settings({
         let s = send.clone();
         let weak = ui.as_weak();
@@ -650,7 +631,7 @@ fn known_url(ui: &AppWindow, links: &str) -> bool {
 }
 
 /// Video-Einstellungen und Statistik in die Oberflaeche uebernehmen
-fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings, data_dir: &Path) {
+fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings) {
     let labels: Vec<SharedString> = video::Quality::ALL.iter().map(|q| q.label().into()).collect();
     ui.set_quality_labels(ModelRc::new(VecModel::from(labels)));
     ui.set_set_video_quality(video::Quality::ALL.iter().position(|q| *q == v.quality).unwrap_or(0) as i32);
@@ -664,7 +645,6 @@ fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings, data_dir: &Path) 
         })
         .collect();
     ui.set_sb_items(ModelRc::new(VecModel::from(items)));
-    ui.set_video_stats(video::Stats::load(data_dir).summary().into());
     let cut = v.sb_wanted().iter().filter(|c| v.sb_action(c) == video::SbAction::Remove).count();
     add_dialog::set_video_hint(format!(
         "SponsorBlock: {}",

@@ -82,7 +82,7 @@ pub struct VideosView {
 
 #[derive(Default)]
 pub(super) struct Videos {
-    store: Store,
+    pub(super) store: Store,
     search: String,
     channel: String,
     /// Kanaele, deren Feed noch aussteht
@@ -103,7 +103,7 @@ impl Manager {
         self.settings.data_dir.join("subs.json")
     }
 
-    fn save_subs(&self) {
+    pub(super) fn save_subs(&self) {
         self.videos.store.save(&self.subs_path());
     }
 
@@ -119,7 +119,7 @@ impl Manager {
         }
     }
 
-    fn refresh_subs(&mut self, only: Option<Vec<String>>) {
+    pub(super) fn refresh_subs(&mut self, only: Option<Vec<String>>) {
         let all = only.is_none();
         let ids = only.unwrap_or_else(|| self.videos.store.channels.iter().map(|c| c.id.clone()).collect());
         if all {
@@ -150,9 +150,28 @@ impl Manager {
     fn subscribe(&mut self, id: String, name: &str) {
         if self.videos.store.add_channel(&id, if name.is_empty() { &id } else { name }) {
             self.save_subs();
+            self.record_sub(&id);
             self.refresh_subs(Some(vec![id]));
         } else {
             self.pending_msg = Some(format!("{} ist schon abonniert.", self.videos.store.channel_name(&id)));
+        }
+    }
+
+    /// Abo in die Sync-Ablage eintragen; Link und Stichwoerter aus Hyperbolic bleiben
+    fn record_sub(&mut self, id: &str) {
+        let Some(c) = self.videos.store.channels.iter().find(|c| c.id == id) else { return };
+        let mut data = c.record();
+        if let Some(old) = self.sync.store.get("sub", id) {
+            data = old.clone();
+            data["name"] = c.name.clone().into();
+        }
+        self.record("sub", id, data);
+    }
+
+    pub(super) fn drop_channel(&mut self, id: &str) {
+        self.videos.store.remove_channel(id);
+        if self.videos.channel == id {
+            self.videos.channel.clear();
         }
     }
 
@@ -194,6 +213,7 @@ impl Manager {
                     if id.contains("://") {
                         links.push(id);
                     } else if self.videos.store.add_channel(&id, if name.is_empty() { &id } else { &name }) {
+                        self.record_sub(&id);
                         new.push(id);
                     }
                 }
@@ -207,9 +227,12 @@ impl Manager {
                 }
             }
             VideoCmd::Unsubscribe(id) => {
-                self.videos.store.remove_channel(&id);
-                if self.videos.channel == id {
-                    self.videos.channel.clear();
+                self.drop_channel(&id);
+                // in Hyperbolic kann der Schluessel auch der Link sein
+                let same = |k: &str, d: &serde_json::Value| k == id || d["channel_id"] == id.as_str();
+                let keys: Vec<String> = self.sync.store.all("sub").filter(|(k, e)| same(k, &e.data)).map(|(k, _)| k.clone()).collect();
+                for k in keys {
+                    self.record("sub", &k, serde_json::Value::Null);
                 }
                 self.save_subs();
             }
@@ -220,6 +243,7 @@ impl Manager {
             }
             VideoCmd::Fetched(id, r) => {
                 let v = &mut self.videos;
+                let mut named = false;
                 v.pending = v.pending.saturating_sub(1);
                 let last = v.pending == 0;
                 // inzwischen abbestellt?
@@ -228,15 +252,24 @@ impl Manager {
                         Ok((name, list)) => {
                             c.error.clear();
                             if !name.is_empty() {
+                                // nur eintragen, solange der Name noch fehlte
+                                named = c.name == c.id;
                                 c.name = name;
                             }
                             v.store.merge(&id, list, now_secs());
+                            // auf einem anderen Geraet schon gesehen?
+                            for i in v.store.videos.iter_mut().filter(|i| i.channel == id && !i.seen) {
+                                i.seen = self.sync.store.get("video", &subs::url_of(&i.id)).is_some_and(|d| d["watched"] == true);
+                            }
                         }
                         Err(e) => c.error = e,
                     }
                 }
+                if named {
+                    self.record_sub(&id);
+                }
                 if last {
-                    v.store.sort_channels();
+                    self.videos.store.sort_channels();
                     self.save_subs();
                 }
             }
@@ -255,7 +288,7 @@ impl Manager {
             VideoCmd::AllSeen => {
                 let ids: Vec<String> = self.feed().map(|v| v.id.clone()).collect();
                 for id in ids {
-                    self.videos.store.set_seen(&id, true);
+                    self.note_seen(&id, true);
                 }
                 self.save_subs();
             }
@@ -265,7 +298,7 @@ impl Manager {
                 match file {
                     Some(path) => {
                         // noch nicht angefangen, aber schon gestreamt? Dann dort weiter
-                        let pos = self.file_progress(&path).map(|p| p.pos).filter(|p| *p > 0).unwrap_or_else(|| self.watch_pos(&key));
+                        let pos = self.file_progress(&path).map(|p| p.pos).filter(|p| *p > 0).unwrap_or_else(|| self.start_pos(&key));
                         return open(&path, pos);
                     }
                     None => return self.play_url(subs::url_of(&key), None),
@@ -277,6 +310,7 @@ impl Manager {
             VideoCmd::ToggleLater(key) => {
                 if self.videos.store.is_later(&key) {
                     self.videos.store.later.retain(|l| l.key != key);
+                    self.record("later", &subs::url_of(&key), serde_json::Value::Null);
                 } else {
                     let s = &self.videos.store;
                     let known = s.videos.iter().find(|v| v.id == key).map(|v| (v.title.clone(), s.channel_name(&v.channel).to_string()));
@@ -290,13 +324,17 @@ impl Manager {
                         });
                     }
                     let (title, channel) = known.unwrap_or_default();
-                    self.videos.store.later.push(Later { key, title, channel });
+                    let l = Later { key, title, channel };
+                    self.record("later", &subs::url_of(&l.key), l.record());
+                    self.videos.store.later.push(l);
                 }
                 self.save_subs();
             }
             VideoCmd::LaterTitle(key, title, channel) => {
                 if let Some(l) = self.videos.store.later.iter_mut().find(|l| l.key == key) {
                     (l.title, l.channel) = (title, channel);
+                    let data = l.record();
+                    self.record("later", &subs::url_of(&key), data);
                     self.save_subs();
                 }
             }
@@ -312,14 +350,46 @@ impl Manager {
         Ok(())
     }
 
-    pub(super) fn mark_seen(&mut self, key: &str, seen: bool) {
+    /// Gesehen eintragen, ohne zu speichern
+    fn note_seen(&mut self, key: &str, seen: bool) {
+        let url = subs::url_of(key);
+        if seen {
+            let title = self.video_title(key);
+            self.record("video", &url, serde_json::json!({ "url": url, "title": title, "watched": true }));
+            if self.videos.store.is_later(key) {
+                self.record("later", &url, serde_json::Value::Null);
+            }
+        } else {
+            self.record("video", &url, serde_json::Value::Null);
+        }
         self.videos.store.set_seen(key, seen);
+    }
+
+    pub(super) fn video_title(&self, key: &str) -> String {
+        let s = &self.videos.store;
+        let known = s.videos.iter().find(|v| v.id == key).map(|v| v.title.clone());
+        known.or_else(|| self.watch_title(key)).or_else(|| s.later.iter().find(|l| l.key == key).map(|l| l.title.clone())).unwrap_or_default()
+    }
+
+    pub(super) fn mark_seen(&mut self, key: &str, seen: bool) {
+        self.note_seen(key, seen);
         self.save_subs();
+    }
+
+    /// Videos ohne die ausgeblendeten
+    fn visible(&self) -> impl Iterator<Item = &Video> {
+        let words = self.videos.store.hidden_words();
+        self.videos.store.videos.iter().filter(move |v| {
+            words.get(v.channel.as_str()).is_none_or(|w| {
+                let title = v.title.to_lowercase();
+                !w.iter().any(|w| title.contains(w))
+            })
+        })
     }
 
     fn feed(&self) -> impl Iterator<Item = &Video> {
         let v = &self.videos;
-        v.store.videos.iter().filter(|i| {
+        self.visible().filter(|i| {
             (v.channel.is_empty() || i.channel == v.channel)
                 && !(v.store.hide_seen && i.seen)
                 && (v.search.is_empty() || subs::matches_search(&i.title, v.store.channel_name(&i.channel), &v.search))
@@ -404,7 +474,7 @@ impl Manager {
             }));
         }
         let new: Vec<VideoRow> =
-            s.videos.iter().filter(|v| !v.seen && !s.is_later(&v.id) && !open.contains(&v.id)).take(HOME_NEW).map(|v| self.video_row(&jobs, v, now)).collect();
+            self.visible().filter(|v| !v.seen && !s.is_later(&v.id) && !open.contains(&v.id)).take(HOME_NEW).map(|v| self.video_row(&jobs, v, now)).collect();
         if !new.is_empty() {
             home.push(header("Neu aus deinen Abos"));
             home.extend(new);
@@ -434,7 +504,7 @@ impl Manager {
                     info: if !c.error.is_empty() {
                         c.error.clone()
                     } else {
-                        match s.videos.iter().filter(|v| v.channel == c.id && !v.seen).count() {
+                        match self.visible().filter(|v| v.channel == c.id && !v.seen).count() {
                             0 => "nichts Ungesehenes".into(),
                             n => format!("{n} ungesehen"),
                         }
@@ -442,7 +512,7 @@ impl Manager {
                     error: !c.error.is_empty(),
                 })
                 .collect(),
-            new_count: s.videos.iter().filter(|v| s.is_new(v)).count(),
+            new_count: self.visible().filter(|v| s.is_new(v)).count(),
             status,
             hide_seen: s.hide_seen,
             channel_filter: s.channel_name(&v.channel).to_string(),

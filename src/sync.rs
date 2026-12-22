@@ -1,0 +1,368 @@
+//! Eintraege fuer Sync und Statistik. Jeder Eintrag hat Art, Schluessel, Zeit und JSON-Inhalt,
+//! genau wie im Protokoll des Hyperbolic-Sync-Servers (dort sync-server/PROTOKOLL.md). Die
+//! Ablage gibt es auch ohne Server: Daraus rechnet die Statistikseite.
+use crate::manager::now_ms;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    /// Zeitpunkt der Aenderung (Unix, Millisekunden)
+    pub updated: i64,
+    /// null = geloescht
+    pub data: Value,
+    /// noch nicht gesendet
+    pub unsent: bool,
+    /// auf diesem Geraet entstanden
+    pub own: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    /// leer = kein Sync
+    pub url: String,
+    pub key: String,
+    pub device: String,
+    since: i64,
+    joined: bool,
+    /// letzter erfolgreicher Abgleich (Unix-Sekunden)
+    pub last: u64,
+    records: BTreeMap<String, BTreeMap<String, Entry>>,
+}
+
+/// Was ein Abgleich braucht (laeuft in einem eigenen Thread)
+pub struct Request {
+    url: String,
+    key: String,
+    device: String,
+    since: i64,
+    changes: Vec<Change>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub kind: String,
+    pub key: String,
+    pub updated: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+#[derive(Debug, Default)]
+pub struct Answer {
+    seq: i64,
+    reset: bool,
+    sent: Vec<Change>,
+    changes: Vec<Change>,
+}
+
+fn num(v: &Value, k: &str) -> f64 {
+    v[k].as_f64().unwrap_or(0.0)
+}
+
+/// Beim Beitreten: ist der eigene Stand zu einem Video weiter? "gesehen" schlaegt "angefangen".
+fn further(own: &Value, other: &Value) -> bool {
+    let seen = |v: &Value| v["watched"] == true;
+    !own.is_null() && !seen(other) && (seen(own) || num(own, "at") > num(other, "at"))
+}
+
+impl Store {
+    pub fn load(path: &Path) -> Option<Store> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Ok(d) = serde_json::to_vec(self) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, d).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    pub fn get(&self, kind: &str, key: &str) -> Option<&Value> {
+        self.records.get(kind)?.get(key).map(|e| &e.data).filter(|d| !d.is_null())
+    }
+
+    pub fn all(&self, kind: &str) -> impl Iterator<Item = (&String, &Entry)> {
+        self.records.get(kind).into_iter().flatten().filter(|(_, e)| !e.data.is_null())
+    }
+
+    /// Eigene Aenderung (`null` = loeschen); `false`, wenn sich nichts geaendert hat
+    pub fn set(&mut self, kind: &str, key: &str, data: Value, now: i64) -> bool {
+        let list = self.records.entry(kind.into()).or_default();
+        let old = list.get(key);
+        if old.map_or(data.is_null(), |o| o.data == data) {
+            return false;
+        }
+        if data.is_null() && !self.joined {
+            // kein Server weiss davon: spurlos weg
+            return list.remove(key).is_some();
+        }
+        let updated = now.max(old.map_or(0, |o| o.updated + 1));
+        list.insert(key.into(), Entry { updated, data, unsent: true, own: true });
+        true
+    }
+
+    /// Bestand von vor der Ablage uebernehmen, ohne spaeter etwas zu ueberschreiben
+    pub fn seed(&mut self, kind: &str, key: &str, data: Value) {
+        self.records.entry(kind.into()).or_default().entry(key.into()).or_insert(Entry { updated: 1, data, unsent: true, own: true });
+    }
+
+    pub fn has_unsent(&self) -> bool {
+        self.records.values().flat_map(|l| l.values()).any(|e| e.unsent)
+    }
+
+    pub fn joined(&self) -> bool {
+        self.joined
+    }
+
+    pub fn connect(&mut self, url: String, key: String) {
+        (self.url, self.key, self.since, self.joined, self.last) = (url, key, 0, false, 0);
+    }
+
+    /// Trennen; die Daten bleiben auf dem Geraet
+    pub fn disconnect(&mut self) {
+        self.connect(String::new(), String::new());
+        for l in self.records.values_mut() {
+            l.retain(|_, e| !e.data.is_null());
+        }
+    }
+
+    pub fn request(&self) -> Request {
+        let changes = if self.joined { self.unsent() } else { Vec::new() };
+        Request { url: self.url.clone(), key: self.key.clone(), device: self.device.clone(), since: self.since, changes }
+    }
+
+    fn unsent(&self) -> Vec<Change> {
+        let mut out = Vec::new();
+        for (kind, l) in &self.records {
+            for (key, e) in l.iter().filter(|(_, e)| e.unsent) {
+                out.push(Change { kind: kind.clone(), key: key.clone(), updated: e.updated, device: String::new(), data: e.data.clone() });
+            }
+        }
+        out
+    }
+
+    /// Antwort einarbeiten. Rueckgabe: was sich dadurch auf diesem Geraet aendert
+    pub fn finish(&mut self, a: Answer, now: i64) -> Vec<Change> {
+        if a.reset {
+            // neue, leere Datenbank: neu beitreten
+            (self.since, self.joined) = (0, false);
+            return Vec::new();
+        }
+        let joining = !self.joined;
+        for s in &a.sent {
+            // inzwischen wieder geaendert? Dann noch einmal senden
+            if let Some(e) = self.records.get_mut(&s.kind).and_then(|l| l.get_mut(&s.key)).filter(|e| e.updated == s.updated) {
+                e.unsent = false;
+            }
+        }
+        if joining {
+            // alles, was der Server nicht hat, kommt als "sehr alt" dazu
+            for l in self.records.values_mut() {
+                l.retain(|_, e| !e.data.is_null());
+                for e in l.values_mut() {
+                    (e.updated, e.unsent) = (1, true);
+                }
+            }
+        }
+        let mut applied = Vec::new();
+        for c in a.changes {
+            let list = self.records.entry(c.kind.clone()).or_default();
+            if let Some(e) = list.get_mut(&c.key) {
+                if joining && c.kind == "video" && further(&e.data, &c.data) {
+                    e.updated = now.max(c.updated + 1);
+                    continue;
+                }
+                if !joining && e.unsent && e.updated > c.updated {
+                    continue;
+                }
+            }
+            let own = c.device == self.device;
+            let old = list.insert(c.key.clone(), Entry { updated: c.updated, data: c.data.clone(), unsent: false, own });
+            if old.map_or(!c.data.is_null(), |o| o.data != c.data) {
+                applied.push(c);
+            }
+        }
+        self.since = a.seq;
+        self.joined = true;
+        applied
+    }
+}
+
+/// Adresse und Schluessel pruefen. `address` darf auch ein Kopplungstext sein:
+/// "https://server/#key=…"
+pub fn parse_address(address: &str, key: &str) -> Result<(String, String), String> {
+    let (addr, frag) = address.trim().split_once('#').unwrap_or((address.trim(), ""));
+    let from_frag = frag.split('&').find_map(|p| p.strip_prefix("key=")).map(percent_decode);
+    let key = from_frag.unwrap_or_else(|| key.trim().to_string());
+    let addr = addr.trim_end_matches('/').trim_end_matches("/api/sync").trim_end_matches('/');
+    let url = match addr.split_once("://") {
+        Some(("http" | "https", _)) => addr.to_string(),
+        Some(_) => return Err("Die Adresse muss mit http:// oder https:// anfangen.".into()),
+        None => {
+            // ohne Angabe: im eigenen Netz http, sonst https
+            let host = addr.split(['/', ':']).next().unwrap_or("");
+            let local = host.parse::<std::net::Ipv4Addr>().is_ok() || !host.contains('.') || host.ends_with(".local");
+            format!("{}://{addr}", if local { "http" } else { "https" })
+        }
+    };
+    if url.ends_with("://") || url.contains(char::is_whitespace) {
+        return Err("Bitte die Adresse des Sync-Servers eingeben.".into());
+    }
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Bitte den Zugangsschlüssel des Sync-Servers eingeben.".into());
+    }
+    Ok((url, key))
+}
+
+fn percent_decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Senden und alles Neue holen (blockiert: Netzwerk)
+pub fn run(r: Request, name: &str) -> Result<Answer, String> {
+    #[derive(Deserialize)]
+    #[serde(default)]
+    #[derive(Default)]
+    struct Reply {
+        seq: i64,
+        more: bool,
+        reset: bool,
+        changes: Vec<Change>,
+        error: String,
+    }
+    let mut out = Answer { seq: r.since, sent: r.changes, ..Default::default() };
+    let mut first = true;
+    loop {
+        let changes: &[Change] = if first { &out.sent } else { &[] };
+        let body = json!({
+            "device": r.device, "name": name, "app": concat!("FerroDL ", env!("CARGO_PKG_VERSION")),
+            "since": out.seq, "changes": changes,
+        });
+        first = false;
+        let res = ureq::post(format!("{}/api/sync", r.url))
+            .config()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .http_status_as_error(false)
+            // sonst ginge der Schluessel unter Umstaenden an einen anderen Server
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", r.key))
+            .send_json(&body)
+            .map_err(|e| format!("Server nicht erreichbar: {e}"))?;
+        let status = res.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err("Der Server leitet auf eine andere Adresse um. Bitte die endgültige Adresse eintragen (meist https://).".into());
+        }
+        let text = res.into_body().into_with_config().limit(MAX_ANSWER).read_to_string().map_err(|e| format!("Antwort unvollständig: {e}"))?;
+        let reply = serde_json::from_str::<Reply>(&text);
+        match (status, reply) {
+            (200, Ok(p)) => {
+                out.changes.extend(p.changes);
+                out.seq = p.seq;
+                if p.reset || !p.more {
+                    out.reset = p.reset;
+                    return Ok(out);
+                }
+            }
+            (401, _) => return Err("Der Zugangsschlüssel ist falsch.".into()),
+            (_, Ok(p)) if !p.error.is_empty() => return Err(format!("Sync-Server: {}", p.error)),
+            _ => return Err(format!("Unter dieser Adresse antwortet kein Hyperbolic-Sync-Server (HTTP {status}).")),
+        }
+    }
+}
+
+pub fn new_device() -> String {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 16];
+    if ring::rand::SystemRandom::new().fill(&mut b).is_err() {
+        return format!("ferrodl-{}", now_ms());
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(kind: &str, key: &str, updated: i64, data: Value) -> Change {
+        Change { kind: kind.into(), key: key.into(), updated, device: "pc".into(), data }
+    }
+
+    fn joined() -> Store {
+        let mut s = Store { device: "ich".into(), ..Default::default() };
+        s.connect("http://x".into(), "k".into());
+        s.finish(Answer { seq: 1, ..Default::default() }, 10);
+        s
+    }
+
+    #[test]
+    fn addresses() {
+        let p = |a: &str, k: &str| parse_address(a, k).map(|(u, k)| format!("{u} {k}"));
+        assert_eq!(p("https://a.de/#key=ab%2Bc%25", "").unwrap(), "https://a.de ab+c%");
+        // Beispiel aus dem Protokoll
+        assert_eq!(p("http://127.0.0.1:8397/#key=test%2Bkey%2F1%26x%259", "").unwrap(), "http://127.0.0.1:8397 test+key/1&x%9");
+        assert_eq!(p(" 192.168.1.5:8080/ ", " k ").unwrap(), "http://192.168.1.5:8080 k");
+        assert_eq!(p("sync.a.de/x/api/sync", "k").unwrap(), "https://sync.a.de/x k");
+        assert_eq!(p("nas:8080", "k").unwrap(), "http://nas:8080 k");
+        assert!(p("ftp://a", "k").is_err() && p("", "k").is_err() && p("a.de", "").is_err() && p("a.de", "ö").is_err());
+    }
+
+    #[test]
+    fn joining_overwrites_nothing() {
+        let mut s = Store { device: "ich".into(), ..Default::default() };
+        s.seed("sub", "A", json!({"name": "a"}));
+        s.set("sub", "B", json!({"name": "handy"}), 500);
+        s.set("video", "1", json!({"watched": false, "pos": 5, "at": 10}), 500);
+        s.set("video", "2", json!({"watched": true}), 500);
+        s.connect("http://x".into(), "k".into());
+        assert!(s.request().changes.is_empty(), "erst holen, dann senden");
+        let applied = s.finish(Answer { seq: 7, changes: vec![
+            ch("sub", "B", 100, json!({"name": "pc"})),
+            ch("video", "1", 100, json!({"watched": false, "pos": 9, "at": 20})),
+            ch("video", "2", 100, json!({"watched": false, "pos": 9, "at": 20})),
+        ], ..Default::default() }, 1000);
+        assert_eq!(applied.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["B", "1"]);
+        let sent = s.request().changes;
+        assert_eq!(sent.iter().map(|c| (c.key.as_str(), c.updated)).collect::<Vec<_>>(), [("A", 1), ("2", 1000)]);
+        // bestaetigt: danach nichts mehr zu senden
+        s.finish(Answer { seq: 9, sent, ..Default::default() }, 1001);
+        assert!(!s.has_unsent());
+    }
+
+    #[test]
+    fn newest_wins_and_no_echo() {
+        let mut s = joined();
+        assert!(s.set("later", "v", json!({"a": 1}), 100) && !s.set("later", "v", json!({"a": 1}), 200));
+        let sent = s.request().changes;
+        // waehrend der Anfrage geloescht, Uhr geht nach
+        assert!(s.set("later", "v", Value::Null, 50));
+        assert!(s.finish(Answer { seq: 2, sent, ..Default::default() }, 0).is_empty());
+        let c = &s.request().changes[0];
+        assert_eq!((c.updated, &c.data), (101, &Value::Null));
+        // aelter als die ungesendete eigene Aenderung: verliert; neuer: gewinnt, ohne Echo
+        assert!(s.finish(Answer { seq: 3, changes: vec![ch("later", "v", 90, json!(1))], ..Default::default() }, 0).is_empty());
+        assert_eq!(s.finish(Answer { seq: 4, changes: vec![ch("later", "v", 300, json!(2))], ..Default::default() }, 0).len(), 1);
+        assert!(!s.has_unsent() && s.get("later", "v") == Some(&json!(2)));
+        s.finish(Answer { reset: true, ..Default::default() }, 0);
+        assert!(!s.joined() && s.request().since == 0);
+    }
+}

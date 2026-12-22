@@ -377,8 +377,13 @@ pub fn keep_ranges(remove: &[(f64, f64)], duration: f64) -> Vec<(f64, Option<f64
     out
 }
 
+/// Zeit in der geschnittenen Fassung -> Zeit im Original
+pub fn to_original(t: f64, remove: &[(f64, f64)]) -> f64 {
+    remove.iter().fold(t, |t, (a, b)| if t >= *a { t + b - a } else { t })
+}
+
 /// Zeit im Original -> Zeit in der geschnittenen Datei
-fn map_time(t: f64, remove: &[(f64, f64)]) -> f64 {
+pub fn map_time(t: f64, remove: &[(f64, f64)]) -> f64 {
     let mut cut = 0.0;
     for &(a, b) in remove {
         if t >= b {
@@ -407,6 +412,8 @@ pub struct PostResult {
     pub removed_count: usize,
     pub marked_count: usize,
     pub sb_note: String,
+    /// geschnittene Bereiche (Zeit im Original)
+    pub cuts: Vec<(f64, f64)>,
 }
 
 /// Dateiendung des Ergebnisses
@@ -578,7 +585,7 @@ pub fn postprocess(
         }
         note.push_str(&format!("{} als Kapitel markiert", chapters.len()));
     }
-    Ok(PostResult { path: dest.to_path_buf(), removed, removed_count: remove.len(), marked_count: chapters.len(), sb_note: note })
+    Ok(PostResult { path: dest.to_path_buf(), removed, removed_count: remove.len(), marked_count: chapters.len(), sb_note: note, cuts: remove })
 }
 
 /// Umbenennen, bei anderem Dateisystem kopieren
@@ -611,48 +618,6 @@ pub fn file_title(title: &str) -> String {
     if t.is_empty() { "Video".into() } else { t }
 }
 
-// ---------------------------------------------------------------- Statistik
-
-/// Lokale Statistik (wie Hyperbolic src/stats.rs, vereinfacht)
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stats {
-    pub videos: u64,
-    pub bytes: u64,
-    /// durch SponsorBlock herausgeschnittene Sekunden
-    pub saved_secs: f64,
-    pub cut_segments: u64,
-    /// Sekunden je Kategorie
-    pub by_category: BTreeMap<String, f64>,
-}
-
-impl Stats {
-    pub fn load(data_dir: &Path) -> Self {
-        std::fs::read(data_dir.join("stats.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
-    }
-
-    pub fn save(&self, data_dir: &Path) {
-        if let Ok(d) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(data_dir.join("stats.json"), d);
-        }
-    }
-
-    pub fn summary(&self) -> String {
-        if self.videos == 0 {
-            return "Noch keine Videos geladen.".into();
-        }
-        let mut s = format!("{} Video(s), {} geladen", self.videos, crate::manager::human(self.bytes));
-        if self.saved_secs > 0.0 {
-            s.push_str(&format!(
-                " · SponsorBlock hat dir {} erspart ({} Segmente)",
-                fmt_secs(self.saved_secs),
-                self.cut_segments
-            ));
-        }
-        s
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +648,7 @@ mod tests {
         assert_eq!(keep_ranges(&[(0.0, 5.0)], 0.0), vec![(5.0, None)]);
         assert!((map_time(70.0, &r) - 40.0).abs() < 1e-9);
         assert!((map_time(25.0, &r) - 10.0).abs() < 1e-9);
+        assert_eq!([5.0, 10.0, 29.0, 30.0].map(|t| to_original(t, &r)), [5.0, 30.0, 49.0, 60.0]);
     }
 
     #[test]

@@ -55,6 +55,26 @@ export struct ChannelItem {
     error: bool,
 }
 
+export struct StatCard {
+    label: string,
+    value: string,
+    hint: string,
+}
+
+export struct StatBar {
+    label: string,
+    value: string,
+    hint: string,
+    // 0..1, negativ = Zeile ohne Balken
+    share: float,
+}
+
+export struct StatSection {
+    title: string,
+    cards: [StatCard],
+    bars: [StatBar],
+}
+
 /// Eine SponsorBlock-Kategorie; action: 0 = Ignorieren, 1 = Markieren, 2 = Schneiden
 export struct SbItem {
     label: string,
@@ -631,6 +651,38 @@ component VideoTile inherits Rectangle {
     }
 }
 
+component StatCardView inherits Rectangle {
+    in property <StatCard> card;
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+        Text {
+            text: card.label;
+            font-size: 12px;
+            overflow: elide;
+            color: Palette.foreground.with-alpha(0.65);
+        }
+        Text {
+            text: card.value;
+            font-size: 18px;
+            font-weight: 700;
+            overflow: elide;
+            color: Palette.foreground;
+        }
+        if card.hint != "" : Text {
+            text: card.hint;
+            font-size: 11px;
+            wrap: word-wrap;
+            color: Palette.foreground.with-alpha(0.65);
+        }
+    }
+}
+
 component Header inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
@@ -795,14 +847,11 @@ export component AppWindow inherits Window {
         if root.page == 3 && root.new-count > 0 {
             root.videos-visited();
         }
-        if p == 2 {
-            root.refresh-stats();
-        }
         root.main-page = p;
         root.page = p;
     }
 
-    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen, 3 = Videos
+    // 0 = Liste, 1 = Hinzufuegen, 2 = Einstellungen, 3 = Videos, 4 = Statistik
     in-out property <int> page: 0;
     in-out property <string> add-text;
     // Hinzufuegen-Dialog
@@ -862,12 +911,30 @@ export component AppWindow inherits Window {
     in property <int> set-video-quality: 0;
     in property <int> set-video-container: 0;
     in property <[SbItem]> sb-items;
-    in property <string> video-stats;
+    // ---- Statistik (Seite 4) und Sync
+    in property <[StatSection]> stats;
+    in property <string> stats-saved;
+    in property <string> stats-saved-hint;
+    property <bool> confirm-reset;
+    callback reset-stats();
+    in property <string> sync-server;
+    in property <string> sync-status;
+    in property <bool> sync-error;
+    in-out property <string> sync-address;
+    in-out property <string> sync-key;
+    changed sync-server => {
+        if root.sync-server != "" {
+            root.sync-address = "";
+            root.sync-key = "";
+        }
+    }
+    callback sync-connect(string, string);
+    callback sync-disconnect();
+    callback sync-now();
     callback video-quality(int);
     callback video-container(int);
     // Kategorie (-1 = alle), Aktion
     callback sb-action(int, int);
-    callback refresh-stats();
 
     property <string> remove-id: "";
     changed add-text => { root.add-text-edited(root.add-text); }
@@ -883,6 +950,8 @@ export component AppWindow inherits Window {
     property <int> download-columns: max(1, floor(content-width / 420px));
     // Raender der Listen: links und rechts je 12px, dazu der Rollbalken
     property <length> list-margin: 40px;
+    property <length> stats-width: min(content-width, 900px);
+    property <int> card-columns: stats-width >= 640px ? 4 : 2;
     callback columns-changed();
     changed columns => { root.columns-changed(); }
 
@@ -915,6 +984,13 @@ export component AppWindow inherits Window {
                     active: root.page == 3;
                     badge: root.new-count;
                     clicked => { root.open-page(3); }
+                }
+                TabButton {
+                    height: 58px;
+                    text: "Statistik";
+                    icon: "M 4 20 L 20 20 M 7 16 L 7 11 M 12 16 L 12 5 M 17 16 L 17 8";
+                    active: root.page == 4;
+                    clicked => { root.open-page(4); }
                 }
                 TabButton {
                     height: 58px;
@@ -1341,6 +1417,10 @@ export component AppWindow inherits Window {
             Header {
                 title: "Einstellungen";
             }
+            if root.message != "" : MessageBar {
+                text: root.message;
+                close => { root.message = ""; }
+            }
             flick := Flickable {
                 vertical-stretch: 1;
                 content-height: settings-layout.preferred-height;
@@ -1537,16 +1617,59 @@ export component AppWindow inherits Window {
                             Rectangle { }
                         }
                     }
+                    Rectangle { height: 1px; background: Theme.border; }
                     Text {
-                        text: "Statistik";
+                        text: "Sync mit Hyperbolic";
+                        font-size: 18px;
+                        font-weight: 700;
                         color: Palette.foreground;
-                        font-weight: 600;
                     }
                     Text {
-                        text: root.video-stats;
+                        text: root.sync-server == ""
+                            ? "Gleicht Abos, „Später ansehen“, Gesehenes, die Stelle im Video und die Statistik mit deinem eigenen Sync-Server ab."
+                            : "Server: " + root.sync-server;
                         font-size: 12px;
                         wrap: word-wrap;
                         color: Palette.foreground.with-alpha(0.75);
+                    }
+                    if root.sync-server != "" : Text {
+                        text: root.sync-status;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        color: root.sync-error ? Theme.danger : Palette.foreground;
+                    }
+                    if root.sync-server == "" : VerticalLayout {
+                        spacing: 8px;
+                        TextField {
+                            text <=> root.sync-address;
+                            placeholder: "Adresse oder Kopplungslink";
+                        }
+                        // im Kopplungslink steckt der Schluessel schon
+                        TextField {
+                            text <=> root.sync-key;
+                            placeholder: "Zugangsschlüssel (nicht nötig beim Link)";
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.sync-server == "" : PillButton {
+                            text: "Verbinden";
+                            kind: "filled";
+                            enabled: root.sync-address != "";
+                            clicked => { root.sync-connect(root.sync-address, root.sync-key); }
+                        }
+                        if root.sync-server != "" : PillButton {
+                            compact: true;
+                            kind: "tonal";
+                            text: "Jetzt abgleichen";
+                            clicked => { root.sync-now(); }
+                        }
+                        if root.sync-server != "" : PillButton {
+                            compact: true;
+                            text: "Trennen";
+                            clicked => { root.sync-disconnect(); }
+                        }
+                        Rectangle { }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
                     Text {
@@ -1821,6 +1944,127 @@ export component AppWindow inherits Window {
             }
         }
 
+        // ---------------- Statistik ----------------
+        if page == 4 : VerticalLayout {
+            Header {
+                title: "Statistik";
+                subtitle: root.sync-server == "" ? "Dieses Gerät" : "Alle Geräte";
+            }
+            if root.stats-saved == "" : Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: "Noch keine Statistik.\nSobald du ein Video lädst oder streamst, siehst du hier Länge, Datenmenge und wie viel Werbung dir SponsorBlock erspart hat.";
+                    horizontal-alignment: center;
+                    color: Palette.foreground.with-alpha(0.6);
+                    wrap: word-wrap;
+                    width: parent.width - 48px;
+                }
+            }
+            if root.stats-saved != "" : stats-flick := Flickable {
+                vertical-stretch: 1;
+                // sonst uebernimmt sie die feste Breite des Inhalts
+                max-width: 100000px;
+                content-height: stats-layout.preferred-height;
+                stats-layout := VerticalLayout {
+                    x: (root.content-width - root.stats-width) / 2;
+                    width: root.stats-width;
+                    padding: 12px;
+                    spacing: 12px;
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 14px;
+                        border-width: 2px;
+                        border-color: Theme.accent;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 4px;
+                            Text {
+                                text: "Gesparte Zeit";
+                                font-size: 13px;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                            Text {
+                                text: root.stats-saved;
+                                font-size: 30px;
+                                font-weight: 700;
+                                color: Theme.accent;
+                            }
+                            Text {
+                                text: root.stats-saved-hint;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                        }
+                    }
+                    for section in root.stats : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: section.title;
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: Palette.foreground;
+                        }
+                        for line in ceil(section.cards.length / root.card-columns) : HorizontalLayout {
+                            spacing: 8px;
+                            for col in root.card-columns : VerticalLayout {
+                                property <int> idx: line * root.card-columns + col;
+                                width: (root.stats-width - 24px - 8px * (root.card-columns - 1)) / root.card-columns;
+                                if idx < section.cards.length : StatCardView {
+                                    card: section.cards[idx];
+                                }
+                            }
+                        }
+                        for bar in section.bars : VerticalLayout {
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    text: bar.label;
+                                    font-size: 13px;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                    color: Palette.foreground;
+                                }
+                                Text {
+                                    text: bar.value;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    horizontal-alignment: right;
+                                    color: Palette.foreground;
+                                }
+                            }
+                            if bar.hint != "" : Text {
+                                text: bar.hint;
+                                font-size: 11px;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                            if bar.share >= 0 : Rectangle {
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.surface2;
+                                Rectangle {
+                                    x: 0;
+                                    width: parent.width * min(1.0, bar.share);
+                                    border-radius: 4px;
+                                    background: Theme.accent;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        PillButton {
+                            compact: true;
+                            kind: "danger";
+                            text: "Statistik zurücksetzen";
+                            clicked => { root.confirm-reset = true; }
+                        }
+                        Rectangle { }
+                    }
+                }
+            }
+        }
+
         if page != 1 && !root.wide : Rectangle {
             height: 58px;
             background: Theme.surface;
@@ -1844,6 +2088,12 @@ export component AppWindow inherits Window {
                     clicked => { root.open-page(3); }
                 }
                 TabButton {
+                    text: "Statistik";
+                    icon: "M 4 20 L 20 20 M 7 16 L 7 11 M 12 16 L 12 5 M 17 16 L 17 8";
+                    active: root.page == 4;
+                    clicked => { root.open-page(4); }
+                }
+                TabButton {
                     text: "Einstellungen";
                     icon: "M 4 7 L 12 7 M 18 7 L 20 7 M 15 4 L 15 10 M 4 17 L 6 17 M 12 17 L 20 17 M 9 14 L 9 20";
                     active: page == 2;
@@ -1854,7 +2104,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------------- Rueckfragen im Tab "Videos" ----------------
-    if root.unsubscribe-id != "" || root.confirm-all-seen : Rectangle {
+    if root.unsubscribe-id != "" || root.confirm-all-seen || root.confirm-reset : Rectangle {
         background: #000000.with-alpha(0.45);
         TouchArea { }
         Rectangle {
@@ -1866,22 +2116,25 @@ export component AppWindow inherits Window {
                 padding: 20px;
                 spacing: 12px;
                 Text {
-                    text: root.confirm-all-seen ? "Alle angezeigten Videos als gesehen markieren?" : "Abo „" + root.unsubscribe-name + "“ entfernen?";
+                    text: root.confirm-reset ? (root.sync-server == "" ? "Statistik löschen?" : "Statistik auf allen Geräten löschen, auch in Hyperbolic?") : root.confirm-all-seen ? "Alle angezeigten Videos als gesehen markieren?" : "Abo „" + root.unsubscribe-name + "“ entfernen?";
                     font-size: 18px;
                     font-weight: 700;
                     wrap: word-wrap;
                     color: Palette.foreground;
                 }
                 PillButton {
-                    text: root.confirm-all-seen ? "Als gesehen markieren" : "Abo entfernen";
+                    text: root.confirm-reset ? (root.sync-server == "" ? "Löschen" : "Auf allen Geräten löschen") : root.confirm-all-seen ? "Als gesehen markieren" : "Abo entfernen";
                     kind: root.confirm-all-seen ? "filled" : "danger";
                     clicked => {
-                        if root.confirm-all-seen {
+                        if root.confirm-reset {
+                            root.reset-stats();
+                        } else if root.confirm-all-seen {
                             root.videos-all-seen();
                         } else {
                             root.unsubscribe(root.unsubscribe-id);
                         }
                         root.confirm-all-seen = false;
+                        root.confirm-reset = false;
                         root.unsubscribe-id = "";
                     }
                 }
@@ -1889,6 +2142,7 @@ export component AppWindow inherits Window {
                     text: "Abbrechen";
                     clicked => {
                         root.confirm-all-seen = false;
+                        root.confirm-reset = false;
                         root.unsubscribe-id = "";
                     }
                 }

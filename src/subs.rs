@@ -13,6 +13,8 @@ pub struct Channel {
     /// "UC…"
     pub id: String,
     pub name: String,
+    /// Videos mit diesen Woertern im Titel ausblenden (kommt aus Hyperbolic)
+    pub hide_words: String,
     /// letzter Abruf fehlgeschlagen
     #[serde(skip)]
     pub error: String,
@@ -52,7 +54,35 @@ pub struct Store {
     pub hide_seen: bool,
 }
 
+impl Channel {
+    /// Eintrag fuer den Sync
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::json!({
+            "url": format!("https://www.youtube.com/channel/{}/videos", self.id),
+            "name": self.name, "channel_id": self.id, "hide_words": self.hide_words,
+        })
+    }
+}
+
+impl Later {
+    pub fn record(&self) -> serde_json::Value {
+        serde_json::json!({ "url": url_of(&self.key), "title": self.title, "channel": self.channel, "duration": 0.0 })
+    }
+}
+
 impl Store {
+    pub fn set_hide_words(&mut self, id: &str, words: &str) {
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
+            c.hide_words = words.into();
+        }
+    }
+
+    /// Kanal-ID -> ausgeblendete Woerter (klein geschrieben)
+    pub fn hidden_words(&self) -> std::collections::HashMap<&str, Vec<String>> {
+        let words = |c: &Channel| c.hide_words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+        self.channels.iter().map(|c| (c.id.as_str(), words(c))).filter(|(_, w)| !w.is_empty()).collect()
+    }
+
     pub fn load(path: &Path) -> Store {
         std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
     }
@@ -148,7 +178,7 @@ fn is_video_id(s: &str) -> bool {
     s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn is_channel_id(s: &str) -> bool {
+pub fn is_channel_id(s: &str) -> bool {
     s.len() == 24 && s.starts_with("UC") && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
