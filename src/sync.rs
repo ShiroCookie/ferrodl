@@ -236,6 +236,12 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Im stillen Betrieb legt der Server bei falschem Schluessel ohne Antwort auf; hinter einem
+/// Proxy wird daraus ein 502.
+fn no_answer(why: &str) -> String {
+    format!("Der Server antwortet nicht. Läuft er, und stimmen Adresse und Zugangsschlüssel? ({why})")
+}
+
 /// Senden und alles Neue holen (blockiert: Netzwerk)
 pub fn run(r: Request, name: &str) -> Result<Answer, String> {
     #[derive(Deserialize)]
@@ -267,7 +273,7 @@ pub fn run(r: Request, name: &str) -> Result<Answer, String> {
             .build()
             .header("Authorization", format!("Bearer {}", r.key))
             .send_json(&body)
-            .map_err(|e| format!("Server nicht erreichbar: {e}"))?;
+            .map_err(|e| no_answer(&e.to_string()))?;
         let status = res.status().as_u16();
         if (300..400).contains(&status) {
             return Err("Der Server leitet auf eine andere Adresse um. Bitte die endgültige Adresse eintragen (meist https://).".into());
@@ -285,6 +291,7 @@ pub fn run(r: Request, name: &str) -> Result<Answer, String> {
             }
             (401, _) => return Err("Der Zugangsschlüssel ist falsch.".into()),
             (_, Ok(p)) if !p.error.is_empty() => return Err(format!("Sync-Server: {}", p.error)),
+            (502..=504, _) => return Err(no_answer(&format!("HTTP {status}"))),
             _ => return Err(format!("Unter dieser Adresse antwortet kein Hyperbolic-Sync-Server (HTTP {status}).")),
         }
     }
@@ -312,6 +319,26 @@ mod tests {
         s.connect("http://x".into(), "k".into());
         s.finish(Answer { seq: 1, ..Default::default() }, 10);
         s
+    }
+
+    /// Gegen einen laufenden Server: FERRODL_SYNC_LINK="http://…/#key=…" cargo test -- --ignored sync_live
+    #[test]
+    #[ignore]
+    fn sync_live() {
+        crate::install_tls_provider();
+        let (url, key) = parse_address(&std::env::var("FERRODL_SYNC_LINK").unwrap(), "").unwrap();
+        let mut s = Store { device: new_device(), ..Default::default() };
+        s.set("later", "https://example.com/v", json!({"url": "https://example.com/v"}), now_ms());
+        s.connect(url.clone(), key);
+        for _ in 0..2 {
+            let a = run(s.request(), "Test").unwrap();
+            s.finish(a, now_ms());
+        }
+        assert!(s.joined() && !s.has_unsent());
+        s.connect(url, "falscher-schluessel".into());
+        let e = run(s.request(), "Test").unwrap_err();
+        eprintln!("{e}");
+        assert!(e.contains("Zugangsschlüssel"));
     }
 
     #[test]
