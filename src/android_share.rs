@@ -94,6 +94,16 @@ pub fn take_import() -> Option<String> {
     take("takeImport")
 }
 
+/// Kamera zum Einlesen des Kopplungscodes oeffnen
+pub fn scan_code() -> bool {
+    call_static(|env, class| env.call_static_method(class, "scanCode", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Gelesener Kopplungslink (einmalig); enthaelt den Schluessel, nicht protokollieren
+pub fn take_scan() -> Option<String> {
+    take("takeScan")
+}
+
 /// Geraetename wie "Pixel 9" (zur Anzeige im Sync-Server)
 pub fn device_model() -> Option<String> {
     call_static(|env, _| {

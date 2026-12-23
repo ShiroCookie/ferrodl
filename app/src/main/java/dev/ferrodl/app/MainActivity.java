@@ -183,6 +183,32 @@ public class MainActivity extends NativeActivity {
         return s;
     }
 
+    private static String pendingScan;
+
+    /** Aus Rust: Kamera zum Einlesen des Kopplungscodes oeffnen. */
+    public static boolean scanCode() {
+        final MainActivity a = current;
+        if (a == null) return false;
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                a.startActivity(new Intent(a, ScanActivity.class));
+            }
+        });
+        return true;
+    }
+
+    static synchronized void scanned(String link) {
+        pendingScan = link;
+    }
+
+    /** Wird aus Rust abgefragt; liefert den gelesenen Kopplungslink genau einmal. */
+    public static synchronized String takeScan() {
+        String s = pendingScan;
+        pendingScan = null;
+        return s;
+    }
+
     private void readImport(final Uri uri) {
         // eigener Thread: die Datei kann in der Cloud liegen
         new Thread(new Runnable() {

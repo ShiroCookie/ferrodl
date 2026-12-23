@@ -57,8 +57,9 @@ per JSON-RPC gesteuert.
   Seite und Kategorie, zuletzt geschnittene Videos.
 - **Sync mit [Hyperbolic](https://github.com/ShiroCookie/hyperbolic)** über den eigenen Sync-Server (dort
   `sync-server/`): Abos, „Später ansehen“, Gesehenes, die Stelle im Video und die Statistik. Einrichten unter
-  Einstellungen → „Sync mit Hyperbolic“ mit dem Kopplungslink (`https://server/#key=…`) oder mit Adresse und
-  Zugangsschlüssel.
+  Einstellungen → „Sync mit Hyperbolic“ per QR-Code (Hyperbolic oder Webseite des Servers), mit dem Kopplungslink
+  (`https://server/#key=…`) oder mit Adresse und Zugangsschlüssel. Die Kamera-Berechtigung wird erst beim
+  Scannen abgefragt; Bilder bleiben auf dem Gerät.
 - Abgeglichen wird beim Öffnen, kurz nach jeder Änderung und alle drei Minuten, solange die App offen ist.
   Ohne Netz werden Änderungen gemerkt und nachgereicht. Beim ersten Verbinden wird nichts überschrieben.
 - Außerhalb des eigenen Netzes oder VPNs nur mit `https://` benutzen: Bei `http://` geht der Schlüssel

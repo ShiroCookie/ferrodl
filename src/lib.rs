@@ -212,6 +212,17 @@ fn update_videos(ui: &AppWindow, v: manager::videos::VideosView) {
     ui.set_channel_filter_name(v.channel_filter.into());
 }
 
+/// Gelesenen Kopplungslink zum Bestaetigen anzeigen
+fn show_scan(ui: &AppWindow, link: &str) {
+    match sync::parse_address(link, "") {
+        Ok((url, key)) => {
+            ui.set_scan_url(url.into());
+            ui.set_scan_key(key.into());
+        }
+        Err(_) => ui.set_message("Das ist kein Kopplungscode des Sync-Servers.".into()),
+    }
+}
+
 fn update_stats(ui: &AppWindow, v: manager::stats::StatsView) {
     let sections: Vec<StatSection> = v
         .sections
@@ -444,6 +455,20 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_unsubscribe({ let v = video.clone(); move |id| v(VideoCmd::Unsubscribe(id.to_string())) });
     ui.on_subscribe({ let v = video.clone(); move |t| v(VideoCmd::Subscribe(t.to_string())) });
     ui.on_sync_connect({ let s = send.clone(); move |a, k| s(Cmd::Sync(SyncCmd::Connect(a.to_string(), k.to_string()))) });
+    // am PC nur zum Testen: FERRODL_SCAN ist der Inhalt des Codes
+    ui.set_can_scan(cfg!(target_os = "android") || std::env::var_os("FERRODL_SCAN").is_some());
+    ui.on_sync_scan({
+        let weak = ui.as_weak();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            #[cfg(target_os = "android")]
+            if !android_share::scan_code() {
+                ui.set_message("Kamera nicht verfügbar".into());
+            }
+            #[cfg(not(target_os = "android"))]
+            show_scan(&ui, &std::env::var("FERRODL_SCAN").unwrap_or_default());
+        }
+    });
     ui.on_sync_disconnect({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::Disconnect)) });
     ui.on_sync_now({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::Now)) });
     ui.on_reset_stats({ let s = send.clone(); move || s(Cmd::Sync(SyncCmd::ResetStats)) });
@@ -553,6 +578,10 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                     play(Cmd::Play(url.to_string(), None));
                     show_videos(&ui, 0);
                 }
+            }
+            #[cfg(target_os = "android")]
+            if let (Some(link), Some(ui)) = (android_share::take_scan(), weak.upgrade()) {
+                show_scan(&ui, &link);
             }
             #[cfg(target_os = "android")]
             if let Some(csv) = android_share::take_import() {

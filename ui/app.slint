@@ -929,6 +929,11 @@ export component AppWindow inherits Window {
         }
     }
     callback sync-connect(string, string);
+    // QR-Code: gelesene Adresse und Schluessel, warten auf Bestaetigung
+    in property <bool> can-scan;
+    in-out property <string> scan-url;
+    in-out property <string> scan-key;
+    callback sync-scan();
     callback sync-disconnect();
     callback sync-now();
     callback video-quality(int);
@@ -1658,6 +1663,11 @@ export component AppWindow inherits Window {
                             enabled: root.sync-address != "";
                             clicked => { root.sync-connect(root.sync-address, root.sync-key); }
                         }
+                        if root.sync-server == "" && root.can-scan : PillButton {
+                            text: "QR-Code scannen";
+                            kind: "tonal";
+                            clicked => { root.sync-scan(); }
+                        }
                         if root.sync-server != "" : PillButton {
                             compact: true;
                             kind: "tonal";
@@ -2144,6 +2154,51 @@ export component AppWindow inherits Window {
                         root.confirm-all-seen = false;
                         root.confirm-reset = false;
                         root.unsubscribe-id = "";
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------- Gelesenen Kopplungscode bestaetigen ----------------
+    if root.scan-url != "" : Rectangle {
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 32px, 380px);
+            height: scan.preferred-height;
+            background: Theme.bg;
+            border-radius: 16px;
+            scan := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: "Mit diesem Sync-Server verbinden?";
+                    font-size: 18px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+                Text {
+                    text: root.scan-url;
+                    font-size: 14px;
+                    wrap: char-wrap;
+                    color: Palette.foreground;
+                }
+                PillButton {
+                    text: "Verbinden";
+                    kind: "filled";
+                    clicked => {
+                        root.sync-connect(root.scan-url, root.scan-key);
+                        root.scan-url = "";
+                        root.scan-key = "";
+                    }
+                }
+                PillButton {
+                    text: "Abbrechen";
+                    clicked => {
+                        root.scan-url = "";
+                        root.scan-key = "";
                     }
                 }
             }

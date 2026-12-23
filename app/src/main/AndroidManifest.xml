@@ -12,6 +12,11 @@
     <!-- Geraet bei ausgeschaltetem Display wach halten, nur solange etwas laedt -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- nur zum Einlesen des Kopplungs-QR-Codes, wird erst dann abgefragt -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <!-- pruefen, ob mpv installiert ist (Streaming) -->
     <queries>
         <package android:name="is.xyz.mpv" />
@@ -62,6 +67,13 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:screenOrientation="locked"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
 
         <!-- "Oeffnen": gibt nur vom Nutzer gewaehlte Downloads lesend an andere Apps -->
         <provider

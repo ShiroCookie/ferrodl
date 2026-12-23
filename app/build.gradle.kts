@@ -74,6 +74,8 @@ android {
 
 dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:${property("newpipeExtractorVersion")}")
+    // QR-Code zum Koppeln lesen (reines Java, Apache-2.0)
+    implementation("com.google.zxing:core:3.5.3")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
 
