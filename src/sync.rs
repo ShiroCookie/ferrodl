@@ -259,7 +259,7 @@ pub fn run(r: Request, name: &str) -> Result<Answer, String> {
     loop {
         let changes: &[Change] = if first { &out.sent } else { &[] };
         let body = json!({
-            "device": r.device, "name": name, "app": concat!("FerroDL ", env!("CARGO_PKG_VERSION")),
+            "device": r.device, "name": name, "app": app_version(),
             "since": out.seq, "changes": changes,
         });
         first = false;
@@ -295,6 +295,12 @@ pub fn run(r: Request, name: &str) -> Result<Answer, String> {
             _ => return Err(format!("Unter dieser Adresse antwortet kein Hyperbolic-Sync-Server (HTTP {status}).")),
         }
     }
+}
+
+/// "FerroDL 0.8.1 (4e09d8a)"; die Klammer (kurzer Commit) gibt es nur bei Builds in GitHub Actions
+pub fn app_version() -> String {
+    let build = option_env!("GITHUB_SHA").and_then(|s| s.get(..7)).map(|s| format!(" ({s})")).unwrap_or_default();
+    format!("FerroDL {}{build}", env!("CARGO_PKG_VERSION"))
 }
 
 pub fn new_device() -> String {

@@ -931,6 +931,7 @@ export component AppWindow inherits Window {
     callback sync-connect(string, string);
     // QR-Code: gelesene Adresse und Schluessel, warten auf Bestaetigung
     in property <bool> can-scan;
+    in property <string> app-version;
     in-out property <string> scan-url;
     in-out property <string> scan-key;
     callback sync-scan();
@@ -1707,8 +1708,15 @@ export component AppWindow inherits Window {
                         }
                     }
                     HorizontalLayout {
-                        alignment: end;
                         padding-top: 8px;
+                        Text {
+                            text: root.app-version;
+                            font-size: 12px;
+                            opacity: 0.7;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            color: Palette.foreground;
+                        }
                         PillButton {
                             text: "Speichern";
                             kind: "filled";

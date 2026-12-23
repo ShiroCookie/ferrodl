@@ -455,6 +455,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_unsubscribe({ let v = video.clone(); move |id| v(VideoCmd::Unsubscribe(id.to_string())) });
     ui.on_subscribe({ let v = video.clone(); move |t| v(VideoCmd::Subscribe(t.to_string())) });
     ui.on_sync_connect({ let s = send.clone(); move |a, k| s(Cmd::Sync(SyncCmd::Connect(a.to_string(), k.to_string()))) });
+    ui.set_app_version(sync::app_version().into());
     // am PC nur zum Testen: FERRODL_SCAN ist der Inhalt des Codes
     ui.set_can_scan(cfg!(target_os = "android") || std::env::var_os("FERRODL_SCAN").is_some());
     ui.on_sync_scan({
