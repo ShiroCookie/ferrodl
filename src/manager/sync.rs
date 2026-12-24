@@ -64,15 +64,28 @@ impl Manager {
     }
 
     /// Nach dem Laden der Listen aufrufen: beim ersten Mal kommt der Bestand in die Ablage
-    pub(super) fn load_sync(&mut self) {
+    /// `subs`/`watch`: die Datei dazu wurde gelesen
+    pub(super) fn load_sync(&mut self, subs: bool, watch: bool) {
         self.sync.name = device_name();
         self.sync.stats_stale = true;
-        if let Some(s) = Store::load(&self.sync_path()) {
+        // Die Kennung steht auch einzeln: so bleibt es dasselbe Geraet, falls sync.json kaputtgeht
+        let id_path = self.settings.data_dir.join("device.json");
+        let path = self.sync_path();
+        let loaded = crate::files::read::<Store>(&path);
+        if let Ok(Some(s)) = loaded {
+            if !id_path.exists() {
+                crate::files::write(&id_path, &s.device);
+            }
             self.sync.store = s;
+            self.restore_lists(subs, watch);
             return;
         }
+        if let Err(e) = loaded {
+            self.pending_msg = Some(format!("{e} Falls du den Sync nutzt, verbinde ihn in den Einstellungen bitte neu."));
+        }
         let mut s = Store::default();
-        s.device = sync::new_device();
+        s.device = crate::files::read(&id_path).ok().flatten().unwrap_or_else(sync::new_device);
+        crate::files::write(&id_path, &s.device);
         for c in &self.videos.store.channels {
             s.seed("sub", &c.id, c.record());
         }
@@ -94,6 +107,20 @@ impl Manager {
         }
         self.sync.store = s;
         self.sync.changed = true;
+    }
+
+    /// Fehlt die Datei mit den Abos oder den Stellen, steht alles noch in der Ablage. Fehlendes
+    /// gilt nie als geloescht.
+    fn restore_lists(&mut self, subs: bool, watch: bool) {
+        let mut lost = Vec::new();
+        for (kind, there) in [("sub", subs), ("later", subs), ("video", watch)] {
+            if !there {
+                lost.extend(self.sync.store.all(kind).map(|(key, e)| Change {
+                    kind: kind.into(), key: key.clone(), updated: e.updated, device: String::new(), data: e.data.clone(),
+                }));
+            }
+        }
+        self.apply_remote(lost);
     }
 
     /// Eigene Aenderung eintragen (`null` = geloescht)
@@ -137,12 +164,12 @@ impl Manager {
             SyncCmd::Done(_, Ok(answer)) => {
                 s.running = false;
                 s.error.clear();
-                let first = !s.store.joined();
+                let before = s.store.joined();
                 let applied = s.store.finish(answer, now_ms());
                 s.store.last = now_secs();
                 s.changed = true;
-                if first {
-                    // gleich weiter: den eigenen Bestand hinschicken
+                if s.store.joined() != before {
+                    // gleich weiter: beigetreten -> Eigenes hinschicken; Datenbank ersetzt -> neu holen
                     s.tried = None;
                 }
                 self.apply_remote(applied);
@@ -224,7 +251,7 @@ impl Manager {
         let background = self.background;
         let s = &mut self.sync;
         if std::mem::take(&mut s.changed) {
-            s.store.save(&path);
+            crate::files::write(&path, &s.store);
         }
         if s.store.url.is_empty() || s.running || !self.net.available {
             return;
@@ -274,4 +301,204 @@ pub(super) fn ms_to_original(ms: u64, cuts: &[(f64, f64)]) -> u64 {
 
 pub(super) fn ms_to_played(ms: u64, cuts: &[(f64, f64)]) -> u64 {
     (map_time(ms as f64 / 1000.0, cuts) * 1000.0).round() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manager::videos::VideoCmd;
+    use crate::manager::Settings;
+    use crate::sync::Exchange;
+    use std::path::Path;
+
+    // Dateien aus ShiroCookie/hyperbolic, sync-server/: dieselben Ablaeufe wie Server und Hyperbolic
+    include!("../../tests/sync/testfaelle.rs");
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ferrodl-{name}-{}-{}", std::process::id(), sync::new_device()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn manager(dir: &Path) -> Manager {
+        let settings = Settings {
+            max_connections: 1, max_concurrent: 1, download_dir: dir.into(), multilink: false, data_dir: dir.into(),
+            speed_limit: 0, video: Default::default(), ffmpeg: PathBuf::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut m = Manager::new(crate::aria2::Aria2::offline(), settings, tx, rx, Box::new(|_| {}));
+        let watch = m.load_watch();
+        let subs = m.load_subs();
+        m.load_sync(subs, watch);
+        m
+    }
+
+    fn save(m: &mut Manager) {
+        m.save_watch();
+        m.save_subs();
+        crate::files::write(&m.sync_path(), &m.sync.store);
+    }
+
+    /// FerroDL mit seinen echten Listen, zwischen allen Schritten neu gestartet
+    struct Ferro {
+        dir: PathBuf,
+        m: Manager,
+        flight: Option<Exchange>,
+    }
+
+    impl Ferro {
+        fn new() -> Ferro {
+            let dir = dir("sync");
+            let mut m = manager(&dir);
+            m.sync.store.connect("http://x".into(), "k".into());
+            Ferro { dir, m, flight: None }
+        }
+
+        fn restart(&mut self) {
+            save(&mut self.m);
+            self.m = manager(&self.dir);
+        }
+    }
+
+    impl Drop for Ferro {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Client for Ferro {
+        fn request(&mut self) -> Value {
+            // mitten in einem Abruf ueber mehrere Seiten geht es dort weiter
+            let e = self.flight.take().filter(|e| e.body()["since"] != self.m.sync.store.request_since())
+                .unwrap_or_else(|| Exchange::new(self.m.sync.store.request()));
+            let body = e.body();
+            self.flight = Some(e);
+            body
+        }
+
+        fn reply(&mut self, reply: &Value) {
+            let e = self.flight.take().unwrap_or_else(|| Exchange::new(self.m.sync.store.request()));
+            match e.page(reply) {
+                Ok(a) => {
+                    self.m.sync_cmd(SyncCmd::Done(self.m.sync.connection, Ok(a))).unwrap();
+                    self.restart();
+                }
+                Err(e) => self.flight = Some(e),
+            }
+        }
+
+        fn user(&mut self, a: &Value) {
+            let key = subs::key_of(text(a, "video"));
+            match text(a, "was") {
+                "stelle" => {
+                    let ms = |k: &str| (a[k].as_f64().unwrap() * 1000.0) as u64;
+                    self.m.take_position(&key, "", ms("pos"), ms("dur"), now_secs());
+                    let (url, data) = self.m.watch_records().into_iter().find(|(u, _)| u == text(a, "video")).unwrap();
+                    self.m.record("video", &url, data);
+                }
+                "gesehen" => self.m.mark_seen(&key, true),
+                "abbestellen" => self.m.video_cmd(VideoCmd::Unsubscribe(text(a, "kanal").into())).unwrap(),
+                "vorhanden" => {
+                    // Bestand aus einer Version ohne Sync
+                    self.m.videos.store.add_channel(text(a, "kanal"), "Eigener");
+                    self.m.save_subs();
+                    self.m = manager(&self.dir);
+                    self.m.sync.store.connect("http://x".into(), "k".into());
+                }
+                w => panic!("unbekannt: {w}"),
+            }
+            self.restart();
+        }
+
+        fn state(&self) -> Value {
+            let s = &self.m.sync.store;
+            let seen: Vec<&String> = s.all("video").filter(|(_, e)| e.data["watched"] == true).map(|(k, _)| k).collect();
+            let places: serde_json::Map<_, _> = self.m.watch_records().into_iter()
+                .filter(|(_, d)| d["watched"] == false).map(|(k, d)| (k, d["pos"].clone())).collect();
+            let mut subs: Vec<&String> = self.m.videos.store.channels.iter().map(|c| &c.id).collect();
+            subs.sort();
+            let mut later: Vec<String> = self.m.videos.store.later.iter().map(|l| subs::url_of(&l.key)).collect();
+            later.sort();
+            json!({ "gesehen": seen, "stelle": places, "abos": subs, "spaeter": later })
+        }
+    }
+
+    #[test]
+    fn shared_cases() {
+        run_client(true, Ferro::new);
+    }
+
+    const VIDEO: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    const CHANNEL: &str = "UC1234567890123456789012";
+
+    fn filled() -> Ferro {
+        let mut f = Ferro::new();
+        f.request();
+        f.reply(&json!({ "seq": 0 }));
+        f.m.videos.store.add_channel(CHANNEL, "Kanal");
+        f.m.record("sub", CHANNEL, json!({ "channel_id": CHANNEL, "name": "Kanal" }));
+        f.m.video_cmd(VideoCmd::ToggleLater("aqz-KE-bpKQ".into())).unwrap();
+        f.user(&json!({ "was": "stelle", "video": VIDEO, "pos": 200.0, "dur": 600.0 }));
+        f.request();
+        f.reply(&json!({ "seq": 3 }));
+        assert!(!f.m.sync.store.has_unsent());
+        f
+    }
+
+    #[test]
+    fn lost_lists_come_back_and_delete_nothing() {
+        for broken in [true, false] {
+            let mut f = filled();
+            let want = f.state();
+            assert_eq!(want["stelle"][VIDEO], 200.0);
+            for n in ["subs.json", "watch.json"] {
+                let p = f.dir.join(n);
+                if broken { std::fs::write(p, "{\"cha").unwrap() } else { std::fs::remove_file(p).unwrap() }
+            }
+            f.m = manager(&f.dir);
+            assert_eq!(f.state(), want);
+            assert_eq!(f.m.pending_msg.is_some(), broken);
+            assert_eq!(f.dir.join("subs.json.defekt").exists(), broken);
+            assert_eq!(f.request()["changes"], json!([]));
+        }
+    }
+
+    #[test]
+    fn broken_sync_file_joins_again() {
+        let mut f = filled();
+        let (want, device) = (f.state(), f.m.sync.store.device.clone());
+        std::fs::write(f.dir.join("sync.json"), "").unwrap();
+        f.m = manager(&f.dir);
+        assert!(f.m.pending_msg.as_ref().unwrap().contains("verbinde"));
+        assert_eq!((f.state(), &f.m.sync.store.device), (want, &device));
+        f.m.sync.store.connect("http://x".into(), "k".into());
+        f.flight = None;
+        assert_eq!(f.request()["changes"], json!([]));
+        f.reply(&json!({ "seq": 3 }));
+        let sent = f.request()["changes"].as_array().unwrap().clone();
+        assert!(sent.len() == 3 && sent.iter().all(|c| c["updated"] == 1 && !c["data"].is_null()));
+    }
+
+    /// Sicherung eingespielt: Loeschungen gelten weiter, fremde Statistik schickt nur ihr Geraet
+    #[test]
+    fn replaced_database() {
+        let mut f = filled();
+        let entry = |kind: &str, key: &str, updated: i64, data: Value| json!({ "kind": kind, "key": key, "updated": updated, "device": "pc", "data": data });
+        f.reply(&json!({ "seq": 5, "changes": [entry("download", "1/a", 5000, json!({ "bytes": 1 }))] }));
+        f.m.record("download", "2/b", json!({ "bytes": 2 }));
+        f.user(&json!({ "was": "abbestellen", "kanal": CHANNEL }));
+        f.request();
+        f.reply(&json!({ "seq": 7 }));
+        f.request();
+        f.reply(&json!({ "seq": 0, "reset": true }));
+        // noch waehrend des neuen Beitretens geloescht
+        f.m.video_cmd(VideoCmd::ToggleLater("aqz-KE-bpKQ".into())).unwrap();
+        assert_eq!(f.request(), Exchange::new(f.m.sync.store.request()).body());
+        f.reply(&json!({ "seq": 1, "changes": [entry("sub", CHANNEL, 4000, json!({ "channel_id": CHANNEL, "name": "Alt" }))] }));
+        assert_eq!((&f.state()["abos"], &f.state()["spaeter"]), (&json!([]), &json!([])));
+        let mut sent: Vec<_> = f.request()["changes"].as_array().unwrap().iter()
+            .map(|c| (c["kind"].as_str().unwrap().to_string(), c["data"].is_null())).collect();
+        sent.sort();
+        assert_eq!(sent, [("download".into(), false), ("later".into(), true), ("sub".into(), true), ("video".into(), false)]);
+    }
 }

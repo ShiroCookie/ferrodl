@@ -1,5 +1,6 @@
 pub mod aria2;
 pub mod chunked;
+mod files;
 pub mod manager;
 pub mod multilink;
 #[cfg(target_os = "android")]
@@ -72,13 +73,11 @@ impl Default for Config {
 }
 
 fn load_config(path: &Path) -> Config {
-    std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    files::read(path).ok().flatten().unwrap_or_default()
 }
 
 fn save_config(path: &Path, c: &Config) {
-    if let Ok(d) = serde_json::to_vec_pretty(c) {
-        let _ = std::fs::write(path, d);
-    }
+    files::write(path, c);
 }
 
 fn random_secret() -> String {
@@ -255,7 +254,10 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     std::fs::create_dir_all(&p.data_dir).ok();
     let cfg_path = p.data_dir.join("settings.json");
-    let mut cfg = load_config(&cfg_path);
+    let mut cfg = files::read::<Config>(&cfg_path).unwrap_or_else(|e| {
+        ui.set_message(format!("{e} Die Einstellungen sind zurückgesetzt.").into());
+        None
+    }).unwrap_or_default();
     if cfg.rpc_secret.is_empty() {
         cfg.rpc_secret = random_secret();
     }

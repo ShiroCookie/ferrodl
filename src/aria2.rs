@@ -30,6 +30,13 @@ pub struct Aria2 {
 }
 
 impl Aria2 {
+    /// Fuer Tests der Verwaltung: startet nichts, jeder Aufruf schlaegt fehl
+    #[cfg(test)]
+    pub fn offline() -> Self {
+        let cfg = LaunchConfig { binary: PathBuf::new(), data_dir: PathBuf::new(), download_dir: PathBuf::new(), ca_bundle: None, secret: String::new(), max_concurrent: 1 };
+        Aria2 { agent: ureq::agent(), url: "http://127.0.0.1:1/".into(), token: String::new(), child: None, cfg }
+    }
+
     /// Verbindet sich mit einer bereits laufenden Instanz (gleiches Secret) oder startet aria2c.
     pub fn start(cfg: LaunchConfig) -> Result<Self, String> {
         let _guard = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());

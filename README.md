@@ -61,7 +61,7 @@ per JSON-RPC gesteuert.
   (`https://server/#key=…`) oder mit Adresse und Zugangsschlüssel. Die Kamera-Berechtigung wird erst beim
   Scannen abgefragt; Bilder bleiben auf dem Gerät.
 - Abgeglichen wird beim Öffnen, kurz nach jeder Änderung und alle drei Minuten, solange die App offen ist.
-  Ohne Netz werden Änderungen gemerkt und nachgereicht. Beim ersten Verbinden wird nichts überschrieben.
+  Ohne Netz werden Änderungen gemerkt und nachgereicht. Fehlende oder defekte Dateien gelten nie als Löschung. Beim ersten Verbinden wird nichts überschrieben.
 - Außerhalb des eigenen Netzes oder VPNs nur mit `https://` benutzen: Bei `http://` geht der Schlüssel
   unverschlüsselt durchs Netz.
 
@@ -149,6 +149,7 @@ per JSON-RPC gesteuert.
 | `src/stream.rs` | Lokaler Server fürs Streaming an mpv |
 | `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt |
 | `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
+| `src/files.rs` | Dateien im App-Ordner sicher lesen und schreiben (Defektes wird als `.defekt` aufgehoben) |
 | `src/subs.rs`, `src/manager/videos.rs` | Abos und Tab „Videos“ |
 | `src/sync.rs`, `src/manager/sync.rs` | Einträge für Sync und Statistik, Abgleich mit dem Server |
 | `src/manager/stats.rs` | Zahlen der Statistikseite |

@@ -313,14 +313,20 @@ impl Manager {
         }
     }
 
+    /// Datei aus dem App-Ordner; ist sie defekt, erfaehrt es der Nutzer
+    fn load_file<T: serde::de::DeserializeOwned>(&mut self, path: &Path) -> Option<T> {
+        crate::files::read(path).unwrap_or_else(|e| {
+            self.pending_msg = Some(self.pending_msg.take().map_or(e.clone(), |m| format!("{m}\n{e}")));
+            None
+        })
+    }
+
     fn meta_path(&self) -> PathBuf {
         self.settings.data_dir.join("downloads.json")
     }
 
     fn save_meta(&self) {
-        if let Ok(d) = serde_json::to_vec(&self.meta) {
-            let _ = std::fs::write(self.meta_path(), d);
-        }
+        crate::files::write(&self.meta_path(), &self.meta);
     }
 
     fn meta_mut(&mut self, gid: &str) -> &mut Meta {
@@ -344,10 +350,10 @@ impl Manager {
 
     pub fn run(mut self) {
         self.ml.set_enabled(self.settings.multilink);
-        self.meta = std::fs::read(self.meta_path())
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default();
+        self.meta = {
+            let path = self.meta_path();
+            self.load_file(&path)
+        }.unwrap_or_default();
         for (gid, m) in &self.meta {
             if m.wifi_only {
                 self.ml.set_wifi_only(gid, true);
@@ -358,9 +364,9 @@ impl Manager {
         }
         self.load_jobs();
         self.load_history();
-        self.load_watch();
-        self.load_subs();
-        self.load_sync();
+        let watch = self.load_watch();
+        let subs = self.load_subs();
+        self.load_sync(subs, watch);
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);

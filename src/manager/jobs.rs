@@ -102,16 +102,12 @@ impl Manager {
     }
 
     fn save_jobs(&self) {
-        if let Ok(d) = serde_json::to_vec(&self.jobs) {
-            let _ = std::fs::write(self.jobs_path(), d);
-        }
+        crate::files::write(&self.jobs_path(), &self.jobs);
     }
 
     pub(super) fn load_jobs(&mut self) {
-        self.jobs = std::fs::read(self.jobs_path())
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default();
+        let path = self.jobs_path();
+        self.jobs = self.load_file(&path).unwrap_or_default();
         for i in 0..self.jobs.len() {
             match self.jobs[i].state {
                 // App war beim Aufloesen/Nachbearbeiten beendet: dort weitermachen

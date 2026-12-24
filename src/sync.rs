@@ -1,11 +1,10 @@
 //! Eintraege fuer Sync und Statistik. Jeder Eintrag hat Art, Schluessel, Zeit und JSON-Inhalt,
 //! genau wie im Protokoll des Hyperbolic-Sync-Servers (dort sync-server/PROTOKOLL.md). Die
 //! Ablage gibt es auch ohne Server: Daraus rechnet die Statistikseite.
-use crate::manager::now_ms;
+use crate::manager::{now_ms, stats};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
@@ -32,6 +31,8 @@ pub struct Store {
     pub device: String,
     since: i64,
     joined: bool,
+    /// Datenbank des Servers ersetzt: nach dem Holen alles Eigene mit seiner Zeit anbieten
+    rejoin: bool,
     /// letzter erfolgreicher Abgleich (Unix-Sekunden)
     pub last: u64,
     records: BTreeMap<String, BTreeMap<String, Entry>>,
@@ -57,12 +58,39 @@ pub struct Change {
     pub data: Value,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Reply {
+    seq: i64,
+    more: bool,
+    reset: bool,
+    changes: Vec<Change>,
+    error: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Answer {
+    /// mindestens eine Seite ist da, die eigenen Aenderungen sind also angekommen
+    begun: bool,
     seq: i64,
     reset: bool,
     sent: Vec<Change>,
     changes: Vec<Change>,
+}
+
+impl Answer {
+    /// Naechste Anfrage; die eigenen Aenderungen gehen nur mit der ersten hinaus
+    fn body(&self, device: &str, name: &str) -> Value {
+        let changes: &[Change] = if self.begun { &[] } else { &self.sent };
+        json!({ "device": device, "name": name, "app": app_version(), "since": self.seq, "changes": changes })
+    }
+
+    /// Eine Seite dazunehmen; `true`: das war die letzte
+    fn add(&mut self, p: Reply) -> bool {
+        self.changes.extend(p.changes);
+        (self.begun, self.seq, self.reset) = (true, p.seq, p.reset);
+        p.reset || !p.more
+    }
 }
 
 fn num(v: &Value, k: &str) -> f64 {
@@ -76,19 +104,6 @@ fn further(own: &Value, other: &Value) -> bool {
 }
 
 impl Store {
-    pub fn load(path: &Path) -> Option<Store> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-    }
-
-    pub fn save(&self, path: &Path) {
-        if let Ok(d) = serde_json::to_vec(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, d).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
-    }
-
     pub fn get(&self, kind: &str, key: &str) -> Option<&Value> {
         self.records.get(kind)?.get(key).map(|e| &e.data).filter(|d| !d.is_null())
     }
@@ -104,7 +119,7 @@ impl Store {
         if old.map_or(data.is_null(), |o| o.data == data) {
             return false;
         }
-        if data.is_null() && !self.joined {
+        if data.is_null() && !self.joined && !self.rejoin {
             // kein Server weiss davon: spurlos weg
             return list.remove(key).is_some();
         }
@@ -127,7 +142,7 @@ impl Store {
     }
 
     pub fn connect(&mut self, url: String, key: String) {
-        (self.url, self.key, self.since, self.joined, self.last) = (url, key, 0, false, 0);
+        (self.url, self.key, self.since, self.joined, self.rejoin, self.last) = (url, key, 0, false, false, 0);
     }
 
     /// Trennen; die Daten bleiben auf dem Geraet
@@ -143,6 +158,11 @@ impl Store {
         Request { url: self.url.clone(), key: self.key.clone(), device: self.device.clone(), since: self.since, changes }
     }
 
+    #[cfg(test)]
+    pub fn request_since(&self) -> i64 {
+        self.since
+    }
+
     fn unsent(&self) -> Vec<Change> {
         let mut out = Vec::new();
         for (kind, l) in &self.records {
@@ -156,8 +176,8 @@ impl Store {
     /// Antwort einarbeiten. Rueckgabe: was sich dadurch auf diesem Geraet aendert
     pub fn finish(&mut self, a: Answer, now: i64) -> Vec<Change> {
         if a.reset {
-            // neue, leere Datenbank: neu beitreten
-            (self.since, self.joined) = (0, false);
+            // Datenbank geloescht oder aus einer Sicherung: neu anfangen
+            (self.rejoin, self.since, self.joined) = (self.rejoin || self.joined, 0, false);
             return Vec::new();
         }
         let joining = !self.joined;
@@ -167,12 +187,20 @@ impl Store {
                 e.unsent = false;
             }
         }
-        if joining {
+        // fremde Statistik schickt nur das Geraet, von dem sie stammt
+        let ours = |kind: &str, e: &Entry| e.own || !stats::KINDS.contains(&kind);
+        let rejoining = joining && self.rejoin;
+        if rejoining {
+            // mit der bisherigen Zeit, auch Loeschungen: sonst gewaenne eine aeltere Sicherung
+            for (kind, l) in &mut self.records {
+                l.values_mut().for_each(|e| e.unsent |= ours(kind, e));
+            }
+        } else if joining {
             // alles, was der Server nicht hat, kommt als "sehr alt" dazu
-            for l in self.records.values_mut() {
+            for (kind, l) in &mut self.records {
                 l.retain(|_, e| !e.data.is_null());
                 for e in l.values_mut() {
-                    (e.updated, e.unsent) = (1, true);
+                    (e.updated, e.unsent) = (1, ours(kind, e));
                 }
             }
         }
@@ -180,11 +208,11 @@ impl Store {
         for c in a.changes {
             let list = self.records.entry(c.kind.clone()).or_default();
             if let Some(e) = list.get_mut(&c.key) {
-                if joining && c.kind == "video" && further(&e.data, &c.data) {
+                if joining && !rejoining && c.kind == "video" && further(&e.data, &c.data) {
                     e.updated = now.max(c.updated + 1);
                     continue;
                 }
-                if !joining && e.unsent && e.updated > c.updated {
+                if (!joining || rejoining) && e.unsent && e.updated > c.updated {
                     continue;
                 }
             }
@@ -195,7 +223,7 @@ impl Store {
             }
         }
         self.since = a.seq;
-        self.joined = true;
+        (self.joined, self.rejoin) = (true, false);
         applied
     }
 }
@@ -244,25 +272,9 @@ fn no_answer(why: &str) -> String {
 
 /// Senden und alles Neue holen (blockiert: Netzwerk)
 pub fn run(r: Request, name: &str) -> Result<Answer, String> {
-    #[derive(Deserialize)]
-    #[serde(default)]
-    #[derive(Default)]
-    struct Reply {
-        seq: i64,
-        more: bool,
-        reset: bool,
-        changes: Vec<Change>,
-        error: String,
-    }
     let mut out = Answer { seq: r.since, sent: r.changes, ..Default::default() };
-    let mut first = true;
     loop {
-        let changes: &[Change] = if first { &out.sent } else { &[] };
-        let body = json!({
-            "device": r.device, "name": name, "app": app_version(),
-            "since": out.seq, "changes": changes,
-        });
-        first = false;
+        let body = out.body(&r.device, name);
         let res = ureq::post(format!("{}/api/sync", r.url))
             .config()
             .timeout_global(Some(Duration::from_secs(60)))
@@ -282,10 +294,7 @@ pub fn run(r: Request, name: &str) -> Result<Answer, String> {
         let reply = serde_json::from_str::<Reply>(&text);
         match (status, reply) {
             (200, Ok(p)) => {
-                out.changes.extend(p.changes);
-                out.seq = p.seq;
-                if p.reset || !p.more {
-                    out.reset = p.reset;
+                if out.add(p) {
                     return Ok(out);
                 }
             }
@@ -310,6 +319,29 @@ pub fn new_device() -> String {
         return format!("ferrodl-{}", now_ms());
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Ein Abgleich ohne Netz fuer die gemeinsamen Testfaelle
+#[cfg(test)]
+pub struct Exchange {
+    device: String,
+    out: Answer,
+}
+
+#[cfg(test)]
+impl Exchange {
+    pub fn new(r: Request) -> Exchange {
+        Exchange { device: r.device, out: Answer { seq: r.since, sent: r.changes, ..Default::default() } }
+    }
+
+    pub fn body(&self) -> Value {
+        self.out.body(&self.device, "Test")
+    }
+
+    /// `Ok`: das war die letzte Seite
+    pub fn page(mut self, reply: &Value) -> Result<Answer, Exchange> {
+        if self.out.add(serde_json::from_value(reply.clone()).unwrap()) { Ok(self.out) } else { Err(self) }
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +373,26 @@ mod tests {
             s.finish(a, now_ms());
         }
         assert!(s.joined() && !s.has_unsent());
+        // FERRODL_SYNC_RESTORE: Befehl, der eine Sicherung von vor diesem Eintrag einspielt
+        if let Ok(cmd) = std::env::var("FERRODL_SYNC_RESTORE") {
+            let sh = |step: &str| assert!(std::process::Command::new("sh").args(["-c", &cmd, "sh", step]).status().unwrap().success());
+            let go = |s: &mut Store| s.finish(run(s.request(), "Test").unwrap(), now_ms());
+            sh("sichern");
+            s.set("later", "https://example.com/neu", json!({"url": "https://example.com/neu"}), now_ms());
+            s.set("later", "https://example.com/v", Value::Null, now_ms());
+            go(&mut s);
+            sh("einspielen");
+            go(&mut s);
+            assert!(!s.joined(), "Server verlangt keinen Neuanfang");
+            go(&mut s);
+            go(&mut s);
+            let mut other = Store { device: new_device(), ..Default::default() };
+            other.connect(url.clone(), s.key.clone());
+            go(&mut other);
+            let keys: Vec<_> = other.all("later").map(|(k, _)| k.as_str()).collect();
+            assert_eq!(keys, ["https://example.com/neu"]);
+            eprintln!("Sicherung: neuer Eintrag und Löschung sind zurück");
+        }
         s.connect(url, "falscher-schluessel".into());
         let e = run(s.request(), "Test").unwrap_err();
         eprintln!("{e}");

@@ -1,7 +1,6 @@
 //! Abos (YouTube-Kanaele), Videoliste, "gesehen" und "Spaeter ansehen", nach dem Vorbild von
 //! Hyperbolic. Neue Videos kommen aus dem oeffentlichen RSS-Feed je Kanal (~8 KB, kein Konto).
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// So viele Videos werden je Kanal behalten
 const KEEP_PER_CHANNEL: usize = 60;
@@ -81,19 +80,6 @@ impl Store {
     pub fn hidden_words(&self) -> std::collections::HashMap<&str, Vec<String>> {
         let words = |c: &Channel| c.hide_words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
         self.channels.iter().map(|c| (c.id.as_str(), words(c))).filter(|(_, w)| !w.is_empty()).collect()
-    }
-
-    pub fn load(path: &Path) -> Store {
-        std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) {
-        if let Ok(d) = serde_json::to_vec(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, d).is_ok() {
-                let _ = std::fs::rename(&tmp, path);
-            }
-        }
     }
 
     /// Kanal aufnehmen; `false`, wenn er schon da ist

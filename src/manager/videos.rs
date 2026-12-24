@@ -104,11 +104,16 @@ impl Manager {
     }
 
     pub(super) fn save_subs(&self) {
-        self.videos.store.save(&self.subs_path());
+        crate::files::write(&self.subs_path(), &self.videos.store);
     }
 
-    pub(super) fn load_subs(&mut self) {
-        self.videos.store = Store::load(&self.subs_path());
+    /// `false`: es gab keine (lesbare) Datei
+    pub(super) fn load_subs(&mut self) -> bool {
+        let path = self.subs_path();
+        let loaded = self.load_file(&path);
+        let found = loaded.is_some();
+        self.videos.store = loaded.unwrap_or_default();
+        found
     }
 
     /// Abos alle 30 Minuten aktualisieren (nur solange die App offen ist)
@@ -130,6 +135,9 @@ impl Manager {
         }
         if self.videos.pending == 0 {
             self.videos.total = 0;
+        }
+        if cfg!(test) {
+            return; // Tests rufen nichts aus dem Netz ab
         }
         self.videos.pending += ids.len();
         self.videos.total += ids.len();

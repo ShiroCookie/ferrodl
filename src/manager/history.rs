@@ -42,19 +42,12 @@ impl Manager {
     }
 
     pub(super) fn load_history(&mut self) {
-        self.history = std::fs::read(self.history_path())
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default();
+        let path = self.history_path();
+        self.history = self.load_file(&path).unwrap_or_default();
     }
 
     fn save_history(&self) {
-        if let Ok(d) = serde_json::to_vec(&self.history) {
-            let tmp = self.history_path().with_extension("json.tmp");
-            if std::fs::write(&tmp, d).is_ok() {
-                let _ = std::fs::rename(&tmp, self.history_path());
-            }
-        }
+        crate::files::write(&self.history_path(), &self.history);
     }
 
     /// Fertigen aria2-Download in den Verlauf uebernehmen und aus aria2 entfernen.

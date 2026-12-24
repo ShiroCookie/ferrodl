@@ -1,0 +1,161 @@
+{
+  "hinweis": "Gemeinsame Testfälle für den Abgleich, siehe PROTOKOLL.md",
+  "client": [
+    { "name": "Beitreten: erst alles holen, nichts schicken", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 3, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}, {"kind": "sub", "key": "UC1234567890123456789012", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/channel/UC1234567890123456789012/videos", "name": "Kanal", "channel_id": "UC1234567890123456789012", "hide_words": ""}}, {"kind": "later", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "Später", "channel": "K", "duration": 60.0}}]}},
+      {"stand": {"stelle": {"https://www.youtube.com/watch?v=dQw4w9WgXcQ": 100.0}, "abos": ["UC1234567890123456789012"], "spaeter": ["https://www.youtube.com/watch?v=aqz-KE-bpKQ"]}},
+      {"anfrage": {"since": 3, "changes": []}},
+      {"antwort": {"seq": 3, "more": false, "changes": []}},
+      {"anfrage": {"since": 3, "changes": []}}
+    ] },
+    { "name": "Beitreten mit eigenem Stand: der Server hat Vorrang", "schritte": [
+      {"nutzer": {"was": "vorhanden", "kanal": "UC1234567890123456789012"}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "sub", "key": "UC1234567890123456789012", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/channel/UC1234567890123456789012/videos", "name": "Vom Server", "channel_id": "UC1234567890123456789012", "hide_words": ""}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"stand": {"abos": ["UC1234567890123456789012"]}}
+    ] },
+    { "name": "Eigene Änderung geht hinaus, danach ist Ruhe", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 200.0, "dur": 600.0}},
+      {"anfrage": {"since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1700000000000}, "data": {"watched": false, "pos": 200.0, "dur": 600.0}}]}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"stand": {"stelle": {"https://www.youtube.com/watch?v=dQw4w9WgXcQ": 200.0}}}
+    ] },
+    { "name": "Kein Echo: Übernommenes geht nicht zurück", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 6000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "T", "watched": false, "pos": 50.0, "dur": 600.0, "at": 1000}}]}},
+      {"stand": {"gesehen": ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], "stelle": {"https://www.youtube.com/watch?v=aqz-KE-bpKQ": 50.0}}},
+      {"anfrage": {"since": 2, "changes": []}}
+    ] },
+    { "name": "Eigene Uhr geht nach: trotzdem neuer als der bisherige Eintrag", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 4102444800000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 200.0, "dur": 600.0}},
+      {"anfrage": {"since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 4102444800001, "data": {"pos": 200.0}}]}}
+    ] },
+    { "name": "Fehlgeschlagene Anfrage: dasselbe noch einmal", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"nutzer": {"was": "gesehen", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
+      {"anfrage": {"since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1700000000000}, "data": {"watched": true}}]}},
+      {"anfrage": {"since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1700000000000}, "data": {"watched": true}}]}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}}
+    ] },
+    { "name": "Änderung während der Anfrage: bleibt und geht als Nächstes hinaus", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 300.0, "dur": 600.0}},
+      {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 6000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 150.0, "dur": 600.0, "at": 1000}}]}},
+      {"stand": {"stelle": {"https://www.youtube.com/watch?v=dQw4w9WgXcQ": 300.0}}},
+      {"anfrage": {"since": 2, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 6001}, "data": {"pos": 300.0}}]}}
+    ] },
+    { "name": "Eigene Änderung hat verloren: der gültige Eintrag gilt", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 200.0, "dur": 600.0}},
+      {"anfrage": {"since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1700000000000}, "data": {"pos": 200.0}}]}},
+      {"antwort": {"seq": 5, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 4102444800000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}},
+      {"stand": {"gesehen": ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], "stelle": {}}},
+      {"anfrage": {"since": 5, "changes": []}}
+    ] },
+    { "name": "Löschungen kommen an und kommen nicht zurück", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 3, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}, {"kind": "sub", "key": "UC1234567890123456789012", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/channel/UC1234567890123456789012/videos", "name": "Kanal", "channel_id": "UC1234567890123456789012", "hide_words": ""}}, {"kind": "later", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "Später", "channel": "K", "duration": 60.0}}]}},
+      {"anfrage": {"since": 3, "changes": []}},
+      {"antwort": {"seq": 3, "more": false, "changes": []}},
+      {"anfrage": {"since": 3, "changes": []}},
+      {"antwort": {"seq": 6, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 6000, "device": "anderes", "data": null}, {"kind": "sub", "key": "UC1234567890123456789012", "updated": 6000, "device": "anderes", "data": null}, {"kind": "later", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 6000, "device": "anderes", "data": null}]}},
+      {"stand": {"gesehen": [], "abos": [], "spaeter": []}},
+      {"anfrage": {"since": 6, "changes": []}}
+    ] },
+    { "name": "Abbestellen geht als Löschung hinaus", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "sub", "key": "UC1234567890123456789012", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/channel/UC1234567890123456789012/videos", "name": "Kanal", "channel_id": "UC1234567890123456789012", "hide_words": ""}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"nutzer": {"was": "abbestellen", "kanal": "UC1234567890123456789012"}},
+      {"anfrage": {"since": 1, "changes": [{"kind": "sub", "key": "UC1234567890123456789012", "updated": {"ab": 5001}, "data": null}]}},
+      {"antwort": {"seq": 2, "more": false, "changes": []}},
+      {"stand": {"abos": []}},
+      {"anfrage": {"since": 2, "changes": []}}
+    ] },
+    { "name": "Mehrere Seiten: erst alles holen, dann schicken", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": true, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "T", "watched": true}}]}},
+      {"anfrage": {"since": 2, "changes": []}},
+      {"stand": {"gesehen": ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=aqz-KE-bpKQ"]}}
+    ] },
+    { "name": "Datenbank ersetzt: neu anfangen und alles mit seiner Zeit anbieten", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}, {"kind": "video", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 7000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "T", "watched": false, "pos": 90.0, "dur": 600.0, "at": 1000}}]}},
+      {"anfrage": {"since": 2, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": []}},
+      {"anfrage": {"since": 2, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": [], "reset": true}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 6000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "title": "T", "watched": false, "pos": 40.0, "dur": 600.0, "at": 1000}}]}},
+      {"stand": {"gesehen": ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], "stelle": {"https://www.youtube.com/watch?v=aqz-KE-bpKQ": 90.0}}},
+      {"anfrage": {"since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "data": {"watched": true}}, {"kind": "video", "key": "https://www.youtube.com/watch?v=aqz-KE-bpKQ", "updated": 7000, "data": {"pos": 90.0}}]}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}}
+    ] },
+    { "name": "Unbekannte Arten und Felder stören nicht", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "zukunft", "key": "x", "updated": 5000, "device": "anderes", "data": {"a": 1}}, {"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true, "neu": [1]}}], "web": ":8081", "neu": true}},
+      {"stand": {"gesehen": ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]}},
+      {"anfrage": {"since": 2, "changes": []}},
+      {"antwort": {"seq": 2, "more": false, "changes": []}},
+      {"anfrage": {"since": 2, "changes": []}}
+    ] }
+  ],
+  "server": [
+    { "name": "Neueste Änderung gewinnt, der Verlierer erfährt es", "schritte": [
+      {"anfrage": {"device": "a", "since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}]}, "zeit": 1000, "antwort": {"seq": 1}},
+      {"anfrage": {"device": "b", "since": 0, "changes": []}, "zeit": 1000, "antwort": {"seq": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"pos": 100.0}}]}},
+      {"anfrage": {"device": "b", "since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 50, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 9.0, "dur": 600.0, "at": 1000}}]}, "zeit": 1000, "antwort": {"seq": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"pos": 100.0}}]}},
+      {"anfrage": {"device": "b", "since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 200, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 300.0, "dur": 600.0, "at": 1000}}]}, "zeit": 1000, "antwort": {"seq": 2, "changes": []}},
+      {"anfrage": {"device": "a", "since": 1, "changes": []}, "zeit": 1000, "antwort": {"seq": 2, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 200, "data": {"pos": 300.0}}]}}
+    ] },
+    { "name": "Vorgehende Uhr gewinnt nicht dauerhaft", "schritte": [
+      {"anfrage": {"device": "a", "since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 4102444800000, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}]}, "zeit": 1000, "antwort": {"seq": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 1000, "data": {"pos": 100.0}}]}},
+      {"anfrage": {"device": "b", "since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 1500, "data": null}]}, "zeit": 2000, "antwort": {"seq": 2, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 1500, "data": null}]}}
+    ] },
+    { "name": "Doppelt geschickt schadet nicht", "schritte": [
+      {"anfrage": {"device": "a", "since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}, "zeit": 1000, "antwort": {"seq": 1}},
+      {"anfrage": {"device": "a", "since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}, "zeit": 1000, "antwort": {"seq": 1, "changes": []}}
+    ] },
+    { "name": "Unbekannte Arten bleiben erhalten", "schritte": [
+      {"anfrage": {"device": "a", "since": 0, "changes": [{"kind": "zukunft", "key": "x", "updated": 100, "data": {"a": 1}}]}, "zeit": 1000, "antwort": {"seq": 1}},
+      {"anfrage": {"device": "b", "since": 0, "changes": []}, "zeit": 1000, "antwort": {"seq": 1, "changes": [{"kind": "zukunft", "key": "x", "updated": 100, "data": {"a": 1}}]}}
+    ] },
+    { "name": "Client kennt mehr als die Datenbank", "schritte": [
+      {"anfrage": {"device": "a", "since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true}}]}, "zeit": 1000, "antwort": {"seq": 1}},
+      {"anfrage": {"device": "b", "since": 7, "changes": []}, "zeit": 1000, "antwort": {"reset": true, "seq": 0, "changes": []}},
+      {"anfrage": {"device": "b", "since": 1, "changes": []}, "zeit": 1000, "antwort": {"reset": true, "seq": 0, "changes": []}},
+      {"anfrage": {"device": "b", "since": 0, "changes": []}, "zeit": 1000, "antwort": {"seq": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 100, "data": {"watched": true}}]}}
+    ] }
+  ]
+}

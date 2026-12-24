@@ -108,20 +108,20 @@ impl Manager {
         self.settings.data_dir.join("watch.json")
     }
 
-    pub(super) fn load_watch(&mut self) {
-        self.watch = std::fs::read(self.watch_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    /// `false`: es gab keine (lesbare) Datei
+    pub(super) fn load_watch(&mut self) -> bool {
+        let path = self.watch_path();
+        let loaded = self.load_file(&path);
+        let found = loaded.is_some();
+        self.watch = loaded.unwrap_or_default();
         self.watch.files.retain(|p, _| Path::new(p).exists());
+        found
     }
 
     pub(super) fn save_watch(&mut self) {
         self.watch.items.sort_by_key(|i| std::cmp::Reverse(i.at));
         self.watch.items.truncate(MAX_ITEMS);
-        if let Ok(d) = serde_json::to_vec(&self.watch) {
-            let tmp = self.watch_path().with_extension("json.tmp");
-            if std::fs::write(&tmp, d).is_ok() {
-                let _ = std::fs::rename(&tmp, self.watch_path());
-            }
-        }
+        crate::files::write(&self.watch_path(), &self.watch);
     }
 
     /// Neuen Link abspielen
