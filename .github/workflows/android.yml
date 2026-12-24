@@ -186,8 +186,13 @@ jobs:
               --title "FerroDL $TAG" \
               --notes "Automatisches Update: NewPipeExtractor ${NEWPIPE} (YouTube-Extraktion aktualisiert)."
           elif [ -n "$AUTO_TAG" ]; then
-            gh release create "$AUTO_TAG" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" \
-              --target "$(git rev-parse HEAD)" --title "FerroDL $AUTO_TAG" --generate-notes
+            # inzwischen von einem frueheren Push veroeffentlicht: nicht ersetzen
+            if gh release view "$AUTO_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $AUTO_TAG gibt es inzwischen - nur Testbuild."
+            else
+              gh release create "$AUTO_TAG" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" \
+                --target "$(git rev-parse HEAD)" --title "FerroDL $AUTO_TAG" --generate-notes
+            fi
           elif gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" FerroDL-*.apk --repo "$GITHUB_REPOSITORY" --clobber
           else
