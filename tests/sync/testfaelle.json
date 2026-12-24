@@ -133,6 +133,20 @@
       {"antwort": {"seq": 0, "more": false, "changes": []}},
       {"anfrage": {"since": 0, "changes": []}}
     ] },
+    { "name": "Datenbank ersetzt, und der Nutzer macht vor dem neuen Beitreten weiter: seine Änderung gewinnt", "schritte": [
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 100.0, "dur": 600.0}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"anfrage": {"since": 0, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1}, "data": {"pos": 100.0}}]}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": [], "reset": true}},
+      {"nutzer": {"was": "stelle", "video": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "pos": 300.0, "dur": 600.0}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 1, "device": "dieses", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": false, "pos": 100.0, "dur": 600.0, "at": 1000}}]}},
+      {"stand": {"stelle": {"https://www.youtube.com/watch?v=dQw4w9WgXcQ": 300.0}}},
+      {"anfrage": {"since": 1, "changes": [{"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": {"ab": 1700000000000}, "data": {"pos": 300.0}}]}}
+    ] },
     { "name": "Unbekannte Arten und Felder stören nicht", "schritte": [
       {"anfrage": {"since": 0, "changes": []}},
       {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "zukunft", "key": "x", "updated": 5000, "device": "anderes", "data": {"a": 1}}, {"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true, "neu": [1]}}], "web": ":8081", "neu": true}},
