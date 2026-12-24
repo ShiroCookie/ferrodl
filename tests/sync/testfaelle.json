@@ -122,6 +122,17 @@
       {"antwort": {"seq": 1, "more": false, "changes": []}},
       {"anfrage": {"since": 1, "changes": []}}
     ] },
+    { "name": "Datenbank ersetzt: Statistik anderer Geräte nicht unter eigenem Namen schicken", "schritte": [
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": [{"kind": "download", "key": "1700000000/x", "updated": 5000, "device": "anderes", "data": {"timestamp": 1700000000, "id": "x", "title": "Vom anderen", "site": "Youtube", "duration": 60.0, "bytes": 1000}}]}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 1, "more": false, "changes": []}},
+      {"anfrage": {"since": 1, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": [], "reset": true}},
+      {"anfrage": {"since": 0, "changes": []}},
+      {"antwort": {"seq": 0, "more": false, "changes": []}},
+      {"anfrage": {"since": 0, "changes": []}}
+    ] },
     { "name": "Unbekannte Arten und Felder stören nicht", "schritte": [
       {"anfrage": {"since": 0, "changes": []}},
       {"antwort": {"seq": 2, "more": false, "changes": [{"kind": "zukunft", "key": "x", "updated": 5000, "device": "anderes", "data": {"a": 1}}, {"kind": "video", "key": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "updated": 5000, "device": "anderes", "data": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "T", "watched": true, "neu": [1]}}], "web": ":8081", "neu": true}},
