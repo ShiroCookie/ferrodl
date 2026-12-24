@@ -73,6 +73,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Sonst laedt jeder Build alles neu, und Maven Central lehnt das manchmal ab (HTTP 429).
+      # Nach einem NewPipe-Update passt der Schluessel nicht mehr: dann hilft der letzte Stand.
+      - name: Gradle-Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('*.gradle.kts', 'app/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
       - name: Werkzeuge (cargo-ndk, NDK)
         run: |
           cargo install cargo-ndk --version 4.1.2 --locked
