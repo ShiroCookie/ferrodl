@@ -612,6 +612,45 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             s(Cmd::Multilink(on))
         }
     });
+    {
+        // Video-Einstellungen gelten sofort (wie Farbe/Toggles)
+        let apply = {
+            let s = send.clone();
+            let weak = ui.as_weak();
+            let cfg_path = cfg_path.clone();
+            move |f: &dyn Fn(&mut video::VideoSettings)| {
+                let mut cfg = load_config(&cfg_path);
+                f(&mut cfg.video);
+                save_config(&cfg_path, &cfg);
+                if let Some(ui) = weak.upgrade() {
+                    video_settings_ui(&ui, &cfg.video);
+                }
+                s(Cmd::VideoSettings(cfg.video));
+            }
+        };
+        let a = apply.clone();
+        ui.on_video_quality(move |i| {
+            a(&|v| v.quality = video::Quality::ALL[(i.max(0) as usize).min(video::Quality::ALL.len() - 1)])
+        });
+        let a = apply.clone();
+        ui.on_video_container(move |i| {
+            a(&|v| v.container = video::Container::ALL[(i.max(0) as usize).min(video::Container::ALL.len() - 1)])
+        });
+        let a = apply;
+        ui.on_sb_action(move |cat, act| {
+            let act = video::SbAction::ALL[(act.max(0) as usize).min(2)];
+            a(&|v| {
+                let cats: Vec<&str> = if cat < 0 {
+                    video::SB_CATEGORIES.iter().map(|(k, _)| *k).collect()
+                } else {
+                    video::SB_CATEGORIES.get(cat as usize).map(|(k, _)| *k).into_iter().collect()
+                };
+                for c in cats {
+                    v.sponsor_actions.insert(c.to_string(), act);
+                }
+            })
+        });
+    }
     ui.on_save_settings({
         let s = send.clone();
         let weak = ui.as_weak();
@@ -662,7 +701,7 @@ fn known_url(ui: &AppWindow, links: &str) -> bool {
     links.split_whitespace().all(|l| rows.iter().any(|r| r.url == l))
 }
 
-/// Video-Einstellungen und Statistik in die Oberflaeche uebernehmen
+/// Video-Einstellungen in die Oberflaeche uebernehmen
 fn video_settings_ui(ui: &AppWindow, v: &video::VideoSettings) {
     let labels: Vec<SharedString> = video::Quality::ALL.iter().map(|q| q.label().into()).collect();
     ui.set_quality_labels(ModelRc::new(VecModel::from(labels)));
@@ -840,5 +879,19 @@ mod home_tests {
         let p = pad_home(&rows, 3);
         assert_eq!(p[3].key, "1");
         assert_eq!((p[9].header.as_str(), p[12].key.as_str(), p.len()), ("B", "5", 13));
+    }
+}
+
+#[cfg(test)]
+mod callback_tests {
+    /// Slint meldet nicht, wenn zu einem Knopf der Code fehlt: er tut dann einfach nichts
+    #[test]
+    fn every_window_callback_is_connected() {
+        let ui = include_str!("../ui/app.slint");
+        let window = ui.split("export component AppWindow").nth(1).unwrap();
+        let code = [include_str!("lib.rs"), include_str!("add_dialog.rs")].concat();
+        let names = window.lines().filter_map(|l| l.strip_prefix("    callback ")).map(|l| l.split(['(', ';', ' ']).next().unwrap());
+        let missing: Vec<_> = names.clone().filter(|n| !code.contains(&format!(".on_{}(", n.replace('-', "_")))).collect();
+        assert!(names.count() > 20 && missing.is_empty(), "ohne Funktion: {missing:?}");
     }
 }
