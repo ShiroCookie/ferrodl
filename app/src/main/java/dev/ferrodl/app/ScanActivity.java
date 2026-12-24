@@ -12,7 +12,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.Gravity;
-import android.view.Surface;
 import android.view.TextureView;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -146,8 +145,7 @@ public class ScanActivity extends Activity implements TextureView.SurfaceTexture
             camera.setParameters(p);
             Camera.CameraInfo info = new Camera.CameraInfo();
             Camera.getCameraInfo(id, info);
-            int screen = rotation == Surface.ROTATION_90 ? 90 : rotation == Surface.ROTATION_180 ? 180
-                    : rotation == Surface.ROTATION_270 ? 270 : 0;
+            int screen = rotation * 90; // Surface.ROTATION_* = 0 bis 3
             final int turn = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
                     ? (360 - (info.orientation + screen) % 360) % 360
                     : (info.orientation - screen + 360) % 360;

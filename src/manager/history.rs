@@ -113,16 +113,22 @@ impl Manager {
     }
 
     /// Eintrag entfernen, auf Wunsch mit Dateien
-    pub(super) fn history_remove(&mut self, id: &str, delete: bool) {
-        if let Some(i) = self.history.iter().position(|h| h.id == id) {
-            let h = self.history.remove(i);
-            if delete {
-                for f in &h.files {
-                    let _ = std::fs::remove_file(f);
+    /// Eintraege aus dem Verlauf nehmen; zurueck kommen die IDs, die nicht darin stehen
+    pub(super) fn history_remove(&mut self, ids: Vec<String>, delete: bool) -> Vec<String> {
+        let (ours, others): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| self.history.iter().any(|h| h.id == *id));
+        if !ours.is_empty() {
+            self.history.retain(|h| {
+                let gone = ours.contains(&h.id);
+                if gone && delete {
+                    for f in &h.files {
+                        let _ = std::fs::remove_file(f);
+                    }
                 }
-            }
+                !gone
+            });
             self.save_history();
         }
+        others
     }
 
     pub(super) fn history_clear(&mut self) {

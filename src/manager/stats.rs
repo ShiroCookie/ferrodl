@@ -1,11 +1,10 @@
 //! Statistikseite: rechnet wie Hyperbolic (dort src/stats.rs), aber aus den Eintraegen der
 //! Sync-Ablage. Mit Sync ist das die Summe ueber alle Geraete.
 use super::history::now_secs;
-use crate::sync::Store;
+use crate::sync::{num, text, Store};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const KINDS: [&str; 4] = ["download", "sponsor", "stream", "totals"];
 const MONTH: u64 = 30 * 86_400;
 const RECENT: usize = 15;
 
@@ -38,14 +37,6 @@ pub struct StatsView {
     pub saved: String,
     pub saved_hint: String,
     pub sections: Vec<Section>,
-}
-
-fn num(v: &Value, k: &str) -> f64 {
-    v[k].as_f64().unwrap_or(0.0)
-}
-
-fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or_default()
 }
 
 fn segments(v: &Value) -> impl Iterator<Item = &Value> {

@@ -258,13 +258,16 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         ui.set_message(format!("{e} Die Einstellungen sind zurückgesetzt.").into());
         None
     }).unwrap_or_default();
+    let fresh = cfg.rpc_secret.is_empty() || cfg.download_dir.is_empty();
     if cfg.rpc_secret.is_empty() {
         cfg.rpc_secret = random_secret();
     }
     if cfg.download_dir.is_empty() {
         cfg.download_dir = p.default_download_dir.display().to_string();
     }
-    save_config(&cfg_path, &cfg);
+    if fresh {
+        save_config(&cfg_path, &cfg);
+    }
     // Absturz beim letzten Lauf? Meldung anzeigen (erste Zeile genuegt)
     let crash_file = p.data_dir.join("crash.txt");
     if let Ok(c) = std::fs::read_to_string(&crash_file) {
@@ -424,9 +427,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         move |del| {
             let ids: Vec<String> = SELECTED.with(|sel| sel.borrow_mut().drain().collect());
-            for id in ids {
-                s(Cmd::Remove(id, del));
-            }
+            s(Cmd::RemoveMany(ids, del));
             if let Some(ui) = weak.upgrade() {
                 refresh_selection(&ui);
             }

@@ -89,6 +89,8 @@ pub(super) struct Videos {
     pending: usize,
     total: usize,
     resolving: usize,
+    /// Kanaele, die der naechste Durchlauf abruft
+    queue: Vec<String>,
     sent: VideosView,
 }
 
@@ -122,6 +124,19 @@ impl Manager {
         if due && !self.background && self.net.available && self.videos.pending == 0 {
             self.refresh_subs(None);
         }
+        let ids = std::mem::take(&mut self.videos.queue);
+        let threads = REFRESH_THREADS.min(ids.len());
+        let queue = Arc::new(Mutex::new(ids));
+        for _ in 0..threads {
+            let (queue, tx) = (queue.clone(), self.tx.clone());
+            std::thread::spawn(move || loop {
+                let Some(id) = queue.lock().unwrap().pop() else { return };
+                let r = subs::fetch(&id);
+                if tx.send(Cmd::Videos(VideoCmd::Fetched(id, r))).is_err() {
+                    return;
+                }
+            });
+        }
     }
 
     pub(super) fn refresh_subs(&mut self, only: Option<Vec<String>>) {
@@ -136,23 +151,10 @@ impl Manager {
         if self.videos.pending == 0 {
             self.videos.total = 0;
         }
-        if cfg!(test) {
-            return; // Tests rufen nichts aus dem Netz ab
-        }
         self.videos.pending += ids.len();
         self.videos.total += ids.len();
-        let threads = REFRESH_THREADS.min(ids.len());
-        let queue = Arc::new(Mutex::new(ids));
-        for _ in 0..threads {
-            let (queue, tx) = (queue.clone(), self.tx.clone());
-            std::thread::spawn(move || loop {
-                let Some(id) = queue.lock().unwrap().pop() else { return };
-                let r = subs::fetch(&id);
-                if tx.send(Cmd::Videos(VideoCmd::Fetched(id, r))).is_err() {
-                    return;
-                }
-            });
-        }
+        // abgerufen wird beim naechsten Durchlauf
+        self.videos.queue.extend(ids);
     }
 
     fn subscribe(&mut self, id: String, name: &str) {
@@ -237,11 +239,7 @@ impl Manager {
             VideoCmd::Unsubscribe(id) => {
                 self.drop_channel(&id);
                 // in Hyperbolic kann der Schluessel auch der Link sein
-                let same = |k: &str, d: &serde_json::Value| k == id || d["channel_id"] == id.as_str();
-                let keys: Vec<String> = self.sync.store.all("sub").filter(|(k, e)| same(k, &e.data)).map(|(k, _)| k.clone()).collect();
-                for k in keys {
-                    self.record("sub", &k, serde_json::Value::Null);
-                }
+                self.forget("sub", |k, e| k == id || e.data["channel_id"] == id.as_str());
                 self.save_subs();
             }
             VideoCmd::Refresh => {
@@ -267,7 +265,7 @@ impl Manager {
                             v.store.merge(&id, list, now_secs());
                             // auf einem anderen Geraet schon gesehen?
                             for i in v.store.videos.iter_mut().filter(|i| i.channel == id && !i.seen) {
-                                i.seen = self.sync.store.get("video", &subs::url_of(&i.id)).is_some_and(|d| d["watched"] == true);
+                                i.seen = self.sync.store.is_watched(&i.id);
                             }
                         }
                         Err(e) => c.error = e,
@@ -363,7 +361,7 @@ impl Manager {
         let url = subs::url_of(key);
         if seen {
             let title = self.video_title(key);
-            self.record("video", &url, serde_json::json!({ "url": url, "title": title, "watched": true }));
+            self.record("video", &url, super::sync::watched_record(&url, &title));
             if self.videos.store.is_later(key) {
                 self.record("later", &url, serde_json::Value::Null);
             }
@@ -500,6 +498,14 @@ impl Manager {
         } else {
             format!("{} Abos · {}", s.channels.len(), subs::relative(s.last_refresh, now))
         };
+        let mut unseen: HashMap<&str, usize> = HashMap::new();
+        let mut new_count = 0;
+        for v in self.visible() {
+            if !v.seen {
+                *unseen.entry(&v.channel).or_default() += 1;
+            }
+            new_count += s.is_new(v) as usize;
+        }
         let view = VideosView {
             home,
             feed: self.feed().take(MAX_SHOWN).map(|v| self.video_row(&jobs, v, now)).collect(),
@@ -512,7 +518,7 @@ impl Manager {
                     info: if !c.error.is_empty() {
                         c.error.clone()
                     } else {
-                        match self.visible().filter(|v| v.channel == c.id && !v.seen).count() {
+                        match unseen.get(c.id.as_str()).copied().unwrap_or(0) {
                             0 => "nichts Ungesehenes".into(),
                             n => format!("{n} ungesehen"),
                         }
@@ -520,7 +526,7 @@ impl Manager {
                     error: !c.error.is_empty(),
                 })
                 .collect(),
-            new_count: self.visible().filter(|v| s.is_new(v)).count(),
+            new_count,
             status,
             hide_seen: s.hide_seen,
             channel_filter: s.channel_name(&v.channel).to_string(),

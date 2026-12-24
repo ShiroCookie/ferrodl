@@ -2,10 +2,9 @@
 //! die Ablage (sync.rs) eintragen, abgleichen und Fremdes in FerroDLs eigene Listen uebernehmen.
 use super::history::now_secs;
 use super::stats::{self, StatsView};
-use super::{now_ms, Cmd, Manager};
+use super::{Cmd, Manager};
 use crate::subs::{self, Later};
-use crate::sync::{self, Answer, Change, Store};
-use crate::video::{map_time, to_original};
+use crate::sync::{self, now_ms, num, text, Answer, Change, Entry, Store, STATS_KINDS};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -46,10 +45,6 @@ pub(super) struct Sync {
     name: String,
 }
 
-fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or_default()
-}
-
 fn device_name() -> String {
     #[cfg(target_os = "android")]
     let name = crate::android_share::device_model();
@@ -63,9 +58,10 @@ impl Manager {
         self.settings.data_dir.join("sync.json")
     }
 
-    /// Nach dem Laden der Listen aufrufen: beim ersten Mal kommt der Bestand in die Ablage
-    /// `subs`/`watch`: die Datei dazu wurde gelesen
-    pub(super) fn load_sync(&mut self, subs: bool, watch: bool) {
+    /// Abos, Stellen und die Ablage laden (nach den Jobs); beim ersten Mal kommt der Bestand in die Ablage
+    pub(super) fn load_sync(&mut self) {
+        let watch = self.load_watch();
+        let subs = self.load_subs();
         self.sync.name = device_name();
         self.sync.stats_stale = true;
         // Die Kennung steht auch einzeln: so bleibt es dasselbe Geraet, falls sync.json kaputtgeht
@@ -81,7 +77,7 @@ impl Manager {
             return;
         }
         if let Err(e) = loaded {
-            self.pending_msg = Some(format!("{e} Falls du den Sync nutzt, verbinde ihn in den Einstellungen bitte neu."));
+            self.add_message(format!("{e} Falls du den Sync nutzt, verbinde ihn in den Einstellungen bitte neu."));
         }
         let mut s = Store::default();
         s.device = crate::files::read(&id_path).ok().flatten().unwrap_or_else(sync::new_device);
@@ -97,7 +93,7 @@ impl Manager {
         }
         for v in self.videos.store.videos.iter().filter(|v| v.seen) {
             let url = subs::url_of(&v.id);
-            s.seed("video", &url, json!({ "url": url, "title": v.title, "watched": true }));
+            s.seed("video", &url, watched_record(&url, &v.title));
         }
         // bisher gab es nur Gesamtsummen
         let old = std::fs::read(self.settings.data_dir.join("stats.json")).ok();
@@ -127,13 +123,17 @@ impl Manager {
     pub(super) fn record(&mut self, kind: &str, key: &str, data: Value) {
         if self.sync.store.set(kind, key, data, now_ms()) {
             self.sync.changed = true;
-            self.sync.stats_stale |= stats::KINDS.contains(&kind);
+            self.sync.stats_stale |= STATS_KINDS.contains(&kind);
             self.sync.touched = Some(Instant::now());
         }
     }
 
-    pub(super) fn is_watched(&self, key: &str) -> bool {
-        self.sync.store.get("video", &subs::url_of(key)).is_some_and(|d| d["watched"] == true)
+    /// Alle passenden Eintraege loeschen
+    pub(super) fn forget(&mut self, kind: &str, hit: impl Fn(&str, &Entry) -> bool) {
+        let keys: Vec<String> = self.sync.store.all(kind).filter(|(k, e)| hit(k, e)).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            self.record(kind, &k, Value::Null);
+        }
     }
 
     pub(super) fn sync_cmd(&mut self, cmd: SyncCmd) -> Result<(), String> {
@@ -175,11 +175,8 @@ impl Manager {
                 self.apply_remote(applied);
             }
             SyncCmd::ResetStats => {
-                for kind in stats::KINDS {
-                    let keys: Vec<String> = self.sync.store.all(kind).map(|(k, _)| k.clone()).collect();
-                    for k in keys {
-                        self.record(kind, &k, Value::Null);
-                    }
+                for kind in STATS_KINDS {
+                    self.forget(kind, |_, _| true);
                 }
             }
         }
@@ -192,6 +189,9 @@ impl Manager {
             return;
         }
         let mut new_channels = Vec::new();
+        // Statistik beruehrt die Listen nicht; "gesehen" steht in beiden
+        let video = changes.iter().any(|c| c.kind == "video");
+        let subs = video || changes.iter().any(|c| c.kind == "sub" || c.kind == "later");
         for c in changes {
             let d = &c.data;
             match c.kind.as_str() {
@@ -231,15 +231,19 @@ impl Manager {
                     if watched || d.is_null() {
                         self.drop_position(&key, watched);
                     } else {
-                        let ms = |k: &str| (d[k].as_f64().unwrap_or(0.0).max(0.0) * 1000.0) as u64;
+                        let ms = |k: &str| (num(d, k).max(0.0) * 1000.0) as u64;
                         self.take_position(&key, text(d, "title"), ms("pos"), ms("dur"), d["at"].as_u64().unwrap_or(0));
                     }
                 }
-                k => self.sync.stats_stale |= stats::KINDS.contains(&k),
+                k => self.sync.stats_stale |= STATS_KINDS.contains(&k),
             }
         }
-        self.save_watch();
-        self.save_subs();
+        if video {
+            self.save_watch();
+        }
+        if subs {
+            self.save_subs();
+        }
         if !new_channels.is_empty() {
             self.refresh_subs(Some(new_channels));
         }
@@ -294,13 +298,9 @@ impl Manager {
     }
 }
 
-/// Position (ms) zwischen geschnittener Fassung und Original umrechnen
-pub(super) fn ms_to_original(ms: u64, cuts: &[(f64, f64)]) -> u64 {
-    (to_original(ms as f64 / 1000.0, cuts) * 1000.0).round() as u64
-}
-
-pub(super) fn ms_to_played(ms: u64, cuts: &[(f64, f64)]) -> u64 {
-    (map_time(ms as f64 / 1000.0, cuts) * 1000.0).round() as u64
+/// Sync-Eintrag fuer ein gesehenes Video
+pub(super) fn watched_record(url: &str, title: &str) -> Value {
+    json!({ "url": url, "title": title, "watched": true })
 }
 
 #[cfg(test)]
@@ -327,9 +327,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let mut m = Manager::new(crate::aria2::Aria2::offline(), settings, tx, rx, Box::new(|_| {}));
-        let watch = m.load_watch();
-        let subs = m.load_subs();
-        m.load_sync(subs, watch);
+        m.load_sync();
         m
     }
 
@@ -369,8 +367,8 @@ mod tests {
     impl Client for Ferro {
         fn request(&mut self) -> Value {
             // mitten in einem Abruf ueber mehrere Seiten geht es dort weiter
-            let e = self.flight.take().filter(|e| e.body()["since"] != self.m.sync.store.request_since())
-                .unwrap_or_else(|| Exchange::new(self.m.sync.store.request()));
+            let fresh = Exchange::new(self.m.sync.store.request());
+            let e = self.flight.take().filter(|e| e.body()["since"] != fresh.body()["since"]).unwrap_or(fresh);
             let body = e.body();
             self.flight = Some(e);
             body

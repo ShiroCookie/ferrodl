@@ -90,11 +90,6 @@ const NET_CODES: &[&str] = &["2", "6", "19", "29"];
 /// automatische Wiederholungen je Download
 const MAX_RETRIES: u32 = 8;
 
-/// Unix-Zeit in Millisekunden
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
 fn backoff(attempt: u32) -> Duration {
     Duration::from_secs((10u64 << attempt.min(6)).min(600))
 }
@@ -108,6 +103,8 @@ pub enum Cmd {
     Resume(String),
     Retry(String),
     Remove(String, bool),
+    /// Auswahl: der Verlauf wird dabei nur einmal gespeichert
+    RemoveMany(Vec<String>, bool),
     PauseAll,
     ResumeAll,
     ClearFinished,
@@ -313,10 +310,18 @@ impl Manager {
         }
     }
 
+    /// Meldung fuer den Nutzer, ohne eine wartende zu verdraengen
+    fn add_message(&mut self, msg: String) {
+        self.pending_msg = Some(match self.pending_msg.take() {
+            Some(old) => format!("{old}\n{msg}"),
+            None => msg,
+        });
+    }
+
     /// Datei aus dem App-Ordner; ist sie defekt, erfaehrt es der Nutzer
     fn load_file<T: serde::de::DeserializeOwned>(&mut self, path: &Path) -> Option<T> {
         crate::files::read(path).unwrap_or_else(|e| {
-            self.pending_msg = Some(self.pending_msg.take().map_or(e.clone(), |m| format!("{m}\n{e}")));
+            self.add_message(e);
             None
         })
     }
@@ -350,23 +355,19 @@ impl Manager {
 
     pub fn run(mut self) {
         self.ml.set_enabled(self.settings.multilink);
-        self.meta = {
-            let path = self.meta_path();
-            self.load_file(&path)
-        }.unwrap_or_default();
+        let path = self.meta_path();
+        self.meta = self.load_file(&path).unwrap_or_default();
         for (gid, m) in &self.meta {
             if m.wifi_only {
                 self.ml.set_wifi_only(gid, true);
             }
         }
         if let Err(e) = self.apply_global() {
-            self.pending_msg = Some(e);
+            self.add_message(e);
         }
         self.load_jobs();
         self.load_history();
-        let watch = self.load_watch();
-        let subs = self.load_subs();
-        self.load_sync(subs, watch);
+        self.load_sync();
         self.ml.refresh();
         self.net = self.ml.net_state();
         let tick = Duration::from_millis(700);
@@ -545,9 +546,17 @@ impl Manager {
                 let old_info = self.info.remove(&gid).unwrap_or_default();
                 self.info.insert(new, if old_info.is_empty() { "Erneut gestartet".into() } else { old_info });
             }
+            Cmd::RemoveMany(ids, delete) => {
+                let ids = self.history_remove(ids, delete);
+                for id in ids {
+                    if let Err(e) = self.handle(Cmd::Remove(id, delete)) {
+                        self.pending_msg = Some(e);
+                    }
+                }
+            }
             Cmd::Remove(gid, delete) => {
                 if history::is_history(&gid) {
-                    self.history_remove(&gid, delete);
+                    self.history_remove(vec![gid], delete);
                     return Ok(());
                 }
                 if let Some(id) = gid.strip_prefix("probe:") {

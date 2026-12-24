@@ -756,9 +756,27 @@ component Swatch inherits Rectangle {
 }
 
 /// Farbtonleiste: Tippen/Ziehen waehlt den Farbton
+/// Dialog ueber der ganzen Seite
+component Dialog inherits Rectangle {
+    background: #000000.with-alpha(0.45);
+    TouchArea { }
+    Rectangle {
+        width: min(parent.width - 32px, 380px);
+        height: content.preferred-height;
+        background: Theme.bg;
+        border-radius: 16px;
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            @children
+        }
+    }
+}
+
 component HueSlider inherits Rectangle {
     in-out property <float> hue;
     callback changed(float);
+    callback released();
     height: 34px;
     border-radius: 17px;
     background: @linear-gradient(90deg, Colors.hsv(0, 0.7, 0.62) 0%, Colors.hsv(60, 0.7, 0.62) 16.6%,
@@ -783,6 +801,7 @@ component HueSlider inherits Rectangle {
         }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down { self.update(); }
+            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { root.released(); }
         }
         moved => { if self.pressed { self.update(); } }
     }
@@ -1702,10 +1721,9 @@ export component AppWindow inherits Window {
                     }
                     HueSlider {
                         hue: Theme.accent.to-hsv().hue;
-                        changed(h) => {
-                            Theme.accent = Colors.hsv(h, 0.7, 0.62);
-                            root.accent-changed(Theme.accent);
-                        }
+                        changed(h) => { Theme.accent = Colors.hsv(h, 0.7, 0.62); }
+                        // erst beim Loslassen speichern
+                        released => { root.accent-changed(Theme.accent); }
                     }
                     HorizontalLayout {
                         padding-top: 8px;
@@ -2057,17 +2075,7 @@ export component AppWindow inherits Window {
                                 font-size: 11px;
                                 color: Palette.foreground.with-alpha(0.65);
                             }
-                            if bar.share >= 0 : Rectangle {
-                                height: 8px;
-                                border-radius: 4px;
-                                background: Theme.surface2;
-                                Rectangle {
-                                    x: 0;
-                                    width: parent.width * min(1.0, bar.share);
-                                    border-radius: 4px;
-                                    background: Theme.accent;
-                                }
-                            }
+                            if bar.share >= 0 : Bar { value: bar.share; fill: Theme.accent; }
                         }
                     }
                     HorizontalLayout {
@@ -2122,151 +2130,115 @@ export component AppWindow inherits Window {
     }
 
     // ---------------- Rueckfragen im Tab "Videos" ----------------
-    if root.unsubscribe-id != "" || root.confirm-all-seen || root.confirm-reset : Rectangle {
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(parent.width - 32px, 380px);
-            height: ask.preferred-height;
-            background: Theme.bg;
-            border-radius: 16px;
-            ask := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: root.confirm-reset ? (root.sync-server == "" ? "Statistik löschen?" : "Statistik auf allen Geräten löschen, auch in Hyperbolic?") : root.confirm-all-seen ? "Alle angezeigten Videos als gesehen markieren?" : "Abo „" + root.unsubscribe-name + "“ entfernen?";
-                    font-size: 18px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                    color: Palette.foreground;
+    if root.unsubscribe-id != "" || root.confirm-all-seen || root.confirm-reset : Dialog {
+        Text {
+            text: root.confirm-reset ? (root.sync-server == "" ? "Statistik löschen?" : "Statistik auf allen Geräten löschen, auch in Hyperbolic?") : root.confirm-all-seen ? "Alle angezeigten Videos als gesehen markieren?" : "Abo „" + root.unsubscribe-name + "“ entfernen?";
+            font-size: 18px;
+            font-weight: 700;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+        PillButton {
+            text: root.confirm-reset ? (root.sync-server == "" ? "Löschen" : "Auf allen Geräten löschen") : root.confirm-all-seen ? "Als gesehen markieren" : "Abo entfernen";
+            kind: root.confirm-all-seen ? "filled" : "danger";
+            clicked => {
+                if root.confirm-reset {
+                    root.reset-stats();
+                } else if root.confirm-all-seen {
+                    root.videos-all-seen();
+                } else {
+                    root.unsubscribe(root.unsubscribe-id);
                 }
-                PillButton {
-                    text: root.confirm-reset ? (root.sync-server == "" ? "Löschen" : "Auf allen Geräten löschen") : root.confirm-all-seen ? "Als gesehen markieren" : "Abo entfernen";
-                    kind: root.confirm-all-seen ? "filled" : "danger";
-                    clicked => {
-                        if root.confirm-reset {
-                            root.reset-stats();
-                        } else if root.confirm-all-seen {
-                            root.videos-all-seen();
-                        } else {
-                            root.unsubscribe(root.unsubscribe-id);
-                        }
-                        root.confirm-all-seen = false;
-                        root.confirm-reset = false;
-                        root.unsubscribe-id = "";
-                    }
-                }
-                PillButton {
-                    text: "Abbrechen";
-                    clicked => {
-                        root.confirm-all-seen = false;
-                        root.confirm-reset = false;
-                        root.unsubscribe-id = "";
-                    }
-                }
+                root.confirm-all-seen = false;
+                root.confirm-reset = false;
+                root.unsubscribe-id = "";
+            }
+        }
+        PillButton {
+            text: "Abbrechen";
+            clicked => {
+                root.confirm-all-seen = false;
+                root.confirm-reset = false;
+                root.unsubscribe-id = "";
             }
         }
     }
 
     // ---------------- Gelesenen Kopplungscode bestaetigen ----------------
-    if root.scan-url != "" : Rectangle {
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(parent.width - 32px, 380px);
-            height: scan.preferred-height;
-            background: Theme.bg;
-            border-radius: 16px;
-            scan := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: "Mit diesem Sync-Server verbinden?";
-                    font-size: 18px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                    color: Palette.foreground;
-                }
-                Text {
-                    text: root.scan-url;
-                    font-size: 14px;
-                    wrap: char-wrap;
-                    color: Palette.foreground;
-                }
-                PillButton {
-                    text: "Verbinden";
-                    kind: "filled";
-                    clicked => {
-                        root.sync-connect(root.scan-url, root.scan-key);
-                        root.scan-url = "";
-                        root.scan-key = "";
-                    }
-                }
-                PillButton {
-                    text: "Abbrechen";
-                    clicked => {
-                        root.scan-url = "";
-                        root.scan-key = "";
-                    }
-                }
+    if root.scan-url != "" : Dialog {
+        Text {
+            text: "Mit diesem Sync-Server verbinden?";
+            font-size: 18px;
+            font-weight: 700;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+        Text {
+            text: root.scan-url;
+            font-size: 14px;
+            wrap: char-wrap;
+            color: Palette.foreground;
+        }
+        PillButton {
+            text: "Verbinden";
+            kind: "filled";
+            clicked => {
+                root.sync-connect(root.scan-url, root.scan-key);
+                root.scan-url = "";
+                root.scan-key = "";
+            }
+        }
+        PillButton {
+            text: "Abbrechen";
+            clicked => {
+                root.scan-url = "";
+                root.scan-key = "";
             }
         }
     }
 
     // ---------------- Entfernen-Dialog ----------------
-    if root.remove-id != "" : Rectangle {
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(parent.width - 32px, 380px);
-            height: dlg.preferred-height;
-            background: Theme.bg;
-            border-radius: 16px;
-            dlg := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                Text {
-                    text: root.remove-id != "*" ? "Download entfernen?" : root.selected-count == 1 ? "1 Eintrag entfernen?" : "\{root.selected-count} Einträge entfernen?";
-                    font-size: 18px;
-                    font-weight: 700;
-                    color: Palette.foreground;
+    if root.remove-id != "" : Dialog {
+        Text {
+            text: root.remove-id != "*" ? "Download entfernen?" : root.selected-count == 1 ? "1 Eintrag entfernen?" : "\{root.selected-count} Einträge entfernen?";
+            font-size: 18px;
+            font-weight: 700;
+            color: Palette.foreground;
+        }
+        Text {
+            text: root.remove-id == "*" ? "Laufende Downloads werden abgebrochen. Sollen auch die (Teil-)Dateien gelöscht werden?" : "Soll auch die (Teil-)Datei gelöscht werden?";
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+        PillButton {
+            text: "Nur aus Liste entfernen";
+            kind: "tonal";
+            clicked => {
+                if root.remove-id == "*" {
+                    root.remove-selected(false);
+                    root.select-mode = false;
+                } else {
+                    root.remove(root.remove-id, false);
                 }
-                Text {
-                    text: root.remove-id == "*" ? "Laufende Downloads werden abgebrochen. Sollen auch die (Teil-)Dateien gelöscht werden?" : "Soll auch die (Teil-)Datei gelöscht werden?";
-                    wrap: word-wrap;
-                    color: Palette.foreground;
-                }
-                PillButton {
-                    text: "Nur aus Liste entfernen";
-                    kind: "tonal";
-                    clicked => {
-                        if root.remove-id == "*" {
-                            root.remove-selected(false);
-                            root.select-mode = false;
-                        } else {
-                            root.remove(root.remove-id, false);
-                        }
-                        root.remove-id = "";
-                    }
-                }
-                PillButton {
-                    text: root.remove-id == "*" ? "Entfernen + Dateien löschen" : "Entfernen + Datei löschen";
-                    kind: "danger";
-                    clicked => {
-                        if root.remove-id == "*" {
-                            root.remove-selected(true);
-                            root.select-mode = false;
-                        } else {
-                            root.remove(root.remove-id, true);
-                        }
-                        root.remove-id = "";
-                    }
-                }
-                PillButton {
-                    text: "Abbrechen";
-                    clicked => { root.remove-id = ""; }
-                }
+                root.remove-id = "";
             }
+        }
+        PillButton {
+            text: root.remove-id == "*" ? "Entfernen + Dateien löschen" : "Entfernen + Datei löschen";
+            kind: "danger";
+            clicked => {
+                if root.remove-id == "*" {
+                    root.remove-selected(true);
+                    root.select-mode = false;
+                } else {
+                    root.remove(root.remove-id, true);
+                }
+                root.remove-id = "";
+            }
+        }
+        PillButton {
+            text: "Abbrechen";
+            clicked => { root.remove-id = ""; }
         }
     }
 }

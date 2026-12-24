@@ -492,7 +492,7 @@ impl Manager {
                     let asked = info.is_youtube() && !settings.sb_wanted().is_empty() && sb_err.is_none();
                     if let Some(e) = sb_err {
                         note = format!("SponsorBlock nicht erreichbar, ungeschnitten gespeichert ({e})");
-                    } else if note.is_empty() && info.is_youtube() && !settings.sb_wanted().is_empty() {
+                    } else if note.is_empty() && asked {
                         note = "Keine SponsorBlock-Segmente".into();
                     }
                     Processed {
@@ -538,10 +538,7 @@ impl Manager {
         self.record("download", &key, download);
         if let Some(sponsor) = sponsor {
             // erneuter Download desselben Videos ersetzt die alte Auswertung
-            let old: Vec<String> = self.sync.store.all("sponsor").filter(|(_, e)| e.own && e.data["id"] == id.as_str()).map(|(k, _)| k.clone()).collect();
-            for k in old.iter().filter(|k| **k != key) {
-                self.record("sponsor", k, Value::Null);
-            }
+            self.forget("sponsor", |k, e| k != key && e.own && e.data["id"] == id.as_str());
             self.record("sponsor", &key, sponsor);
         }
     }

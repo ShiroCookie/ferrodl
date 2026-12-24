@@ -378,12 +378,12 @@ pub fn keep_ranges(remove: &[(f64, f64)], duration: f64) -> Vec<(f64, Option<f64
 }
 
 /// Zeit in der geschnittenen Fassung -> Zeit im Original
-pub fn to_original(t: f64, remove: &[(f64, f64)]) -> f64 {
+fn to_original(t: f64, remove: &[(f64, f64)]) -> f64 {
     remove.iter().fold(t, |t, (a, b)| if t >= *a { t + b - a } else { t })
 }
 
 /// Zeit im Original -> Zeit in der geschnittenen Datei
-pub fn map_time(t: f64, remove: &[(f64, f64)]) -> f64 {
+fn map_time(t: f64, remove: &[(f64, f64)]) -> f64 {
     let mut cut = 0.0;
     for &(a, b) in remove {
         if t >= b {
@@ -393,6 +393,16 @@ pub fn map_time(t: f64, remove: &[(f64, f64)]) -> f64 {
         }
     }
     t - cut
+}
+
+/// Position (ms) in der geschnittenen Fassung -> im Original
+pub fn ms_to_original(ms: u64, cuts: &[(f64, f64)]) -> u64 {
+    (to_original(ms as f64 / 1000.0, cuts) * 1000.0).round() as u64
+}
+
+/// Position (ms) im Original -> in der geschnittenen Fassung
+pub fn ms_to_played(ms: u64, cuts: &[(f64, f64)]) -> u64 {
+    (map_time(ms as f64 / 1000.0, cuts) * 1000.0).round() as u64
 }
 
 // ---------------------------------------------------------------- ffmpeg
@@ -409,8 +419,6 @@ pub struct PostResult {
     pub path: PathBuf,
     /// geschnittene Sekunden
     pub removed: f64,
-    pub removed_count: usize,
-    pub marked_count: usize,
     pub sb_note: String,
     /// geschnittene Bereiche (Zeit im Original)
     pub cuts: Vec<(f64, f64)>,
@@ -585,7 +593,7 @@ pub fn postprocess(
         }
         note.push_str(&format!("{} als Kapitel markiert", chapters.len()));
     }
-    Ok(PostResult { path: dest.to_path_buf(), removed, removed_count: remove.len(), marked_count: chapters.len(), sb_note: note, cuts: remove })
+    Ok(PostResult { path: dest.to_path_buf(), removed, sb_note: note, cuts: remove })
 }
 
 /// Umbenennen, bei anderem Dateisystem kopieren
@@ -708,7 +716,7 @@ mod tests {
             let dest = dir.join(format!("out.{ext}"));
             let r = postprocess(ff, &parts, "Test \"Titel\"", 60.0, &segs, &settings, Quality::Best, &dir.join("work"), &dest)
                 .unwrap_or_else(|e| panic!("{container:?}: {e}"));
-            assert_eq!(r.removed_count, 1);
+            assert_eq!(r.cuts.len(), 1);
             assert!((r.removed - 14.0).abs() < 1e-6);
             let probe = Command::new("ffprobe")
                 .args(["-v", "error", "-show_entries", "format=duration:chapter=start_time", "-of", "csv=p=0"])

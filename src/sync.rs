@@ -1,11 +1,13 @@
 //! Eintraege fuer Sync und Statistik. Jeder Eintrag hat Art, Schluessel, Zeit und JSON-Inhalt,
 //! genau wie im Protokoll des Hyperbolic-Sync-Servers (dort sync-server/PROTOKOLL.md). Die
 //! Ablage gibt es auch ohne Server: Daraus rechnet die Statistikseite.
-use crate::manager::{now_ms, stats};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+/// Statistik: Diese Eintraege schickt nur das Geraet, von dem sie stammen
+pub const STATS_KINDS: [&str; 4] = ["download", "sponsor", "stream", "totals"];
 
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 
@@ -93,8 +95,17 @@ impl Answer {
     }
 }
 
-fn num(v: &Value, k: &str) -> f64 {
+/// Unix-Zeit in Millisekunden
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+pub(crate) fn num(v: &Value, k: &str) -> f64 {
     v[k].as_f64().unwrap_or(0.0)
+}
+
+pub(crate) fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
 }
 
 /// Beim Beitreten: ist der eigene Stand zu einem Video weiter? "gesehen" schlaegt "angefangen".
@@ -106,6 +117,11 @@ fn further(own: &Value, other: &Value) -> bool {
 impl Store {
     pub fn get(&self, kind: &str, key: &str) -> Option<&Value> {
         self.records.get(kind)?.get(key).map(|e| &e.data).filter(|d| !d.is_null())
+    }
+
+    /// `key` wie in subs.rs (YouTube-ID oder Adresse)
+    pub fn is_watched(&self, key: &str) -> bool {
+        self.get("video", &crate::subs::url_of(key)).is_some_and(|d| d["watched"] == true)
     }
 
     pub fn all(&self, kind: &str) -> impl Iterator<Item = (&String, &Entry)> {
@@ -158,11 +174,6 @@ impl Store {
         Request { url: self.url.clone(), key: self.key.clone(), device: self.device.clone(), since: self.since, changes }
     }
 
-    #[cfg(test)]
-    pub fn request_since(&self) -> i64 {
-        self.since
-    }
-
     fn unsent(&self) -> Vec<Change> {
         let mut out = Vec::new();
         for (kind, l) in &self.records {
@@ -188,7 +199,7 @@ impl Store {
             }
         }
         // fremde Statistik schickt nur das Geraet, von dem sie stammt
-        let ours = |kind: &str, e: &Entry| e.own || !stats::KINDS.contains(&kind);
+        let ours = |kind: &str, e: &Entry| e.own || !STATS_KINDS.contains(&kind);
         let rejoining = joining && self.rejoin;
         if rejoining {
             // mit der bisherigen Zeit, auch Loeschungen: sonst gewaenne eine aeltere Sicherung
@@ -232,7 +243,7 @@ impl Store {
 /// "https://server/#key=…"
 pub fn parse_address(address: &str, key: &str) -> Result<(String, String), String> {
     let (addr, frag) = address.trim().split_once('#').unwrap_or((address.trim(), ""));
-    let from_frag = frag.split('&').find_map(|p| p.strip_prefix("key=")).map(percent_decode);
+    let from_frag = frag.split('&').find_map(|p| p.strip_prefix("key=")).map(crate::probe::percent_decode);
     let key = from_frag.unwrap_or_else(|| key.trim().to_string());
     let addr = addr.trim_end_matches('/').trim_end_matches("/api/sync").trim_end_matches('/');
     let url = match addr.split_once("://") {
@@ -252,16 +263,6 @@ pub fn parse_address(address: &str, key: &str) -> Result<(String, String), Strin
         return Err("Bitte den Zugangsschlüssel des Sync-Servers eingeben.".into());
     }
     Ok((url, key))
-}
-
-fn percent_decode(s: &str) -> String {
-    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
-    while i < b.len() {
-        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
-        out.push(hex.unwrap_or(b[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Im stillen Betrieb legt der Server bei falschem Schluessel ohne Antwort auf; hinter einem
@@ -374,6 +375,7 @@ mod tests {
         }
         assert!(s.joined() && !s.has_unsent());
         // FERRODL_SYNC_RESTORE: Befehl, der eine Sicherung von vor diesem Eintrag einspielt
+        // (nur mit leerer Datenbank: sonst gibt es nichts Neues zu senden)
         if let Ok(cmd) = std::env::var("FERRODL_SYNC_RESTORE") {
             let sh = |step: &str| assert!(std::process::Command::new("sh").args(["-c", &cmd, "sh", step]).status().unwrap().success());
             let go = |s: &mut Store| s.finish(run(s.request(), "Test").unwrap(), now_ms());

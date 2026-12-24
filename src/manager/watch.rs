@@ -5,7 +5,9 @@ use super::history::now_secs;
 use super::videos::VideoRow;
 use super::{new_gid, url_name, Cmd, Manager, Row};
 use crate::subs;
-use super::sync::{ms_to_original, ms_to_played};
+use super::sync::watched_record;
+use crate::sync::num;
+use crate::video::{ms_to_original, ms_to_played};
 use crate::video::{self, Quality, SbAction, Segment, VideoInfo};
 use serde_json::{json, Value};
 use serde::{Deserialize, Serialize};
@@ -206,7 +208,7 @@ impl Manager {
         let files: Vec<String> = self.jobs.iter().filter(|j| j.video_key() == key).filter_map(|j| j.file()).collect();
         self.watch.files.retain(|p, _| Some(p.as_str()) != path && !files.contains(p));
         self.save_watch();
-        if path.is_none() && !self.is_watched(key) {
+        if path.is_none() && !self.sync.store.is_watched(key) {
             self.record("video", &subs::url_of(key), Value::Null);
         }
     }
@@ -225,13 +227,13 @@ impl Manager {
         // der Player meldet nur die Endposition: Vorspulen darf nicht als geschaut zaehlen,
         // deshalb hoechstens die vergangene Zeit bei doppeltem Tempo
         let secs = (end.saturating_sub(i.from) as f64 / 1000.0).min(now.saturating_sub(i.started) as f64 * 2.0);
-        d["watched"] = (d["watched"].as_f64().unwrap_or(0.0) + secs).into();
-        d["bytes"] = (d["bytes"].as_f64().unwrap_or(0.0) + bytes as f64).into();
+        d["watched"] = (num(&d, "watched") + secs).into();
+        d["bytes"] = (num(&d, "bytes") + bytes as f64).into();
         // nur Stellen, ueber die die Wiedergabe wirklich hinweg ist; jede zaehlt einmal
         let (from, to) = (ms_to_original(i.from, &i.cuts) as f64 / 1000.0, ms_to_original(end, &i.cuts) as f64 / 1000.0);
         if let Some(list) = d["segments"].as_array_mut().filter(|_| end > i.from) {
             for s in i.segments.iter().filter(|s| s.start >= from - 0.5 && s.end <= to + 0.5) {
-                if !list.iter().any(|o| o["category"] == s.category.as_str() && (o["end"].as_f64().unwrap_or(0.0) - s.end).abs() < 0.5) {
+                if !list.iter().any(|o| o["category"] == s.category.as_str() && (num(o, "end") - s.end).abs() < 0.5) {
                     list.push(json!({ "category": s.category, "start": s.start, "end": s.end, "action": "Remove" }));
                 }
             }
@@ -301,7 +303,7 @@ impl Manager {
     pub(super) fn start_pos(&self, key: &str) -> u64 {
         let original = self.watch.items.iter().find(|i| i.key() == key).map_or(0, |i| ms_to_original(i.progress.pos, &i.cuts));
         let cuts = self.jobs.iter().find(|j| j.video_key() == key).map_or(&[][..], |j| j.cuts());
-        if original > 0 { ms_to_played(original, cuts) } else { 0 }
+        ms_to_played(original, cuts)
     }
 
     pub(super) fn file_progress(&self, path: &str) -> Option<Progress> {
@@ -326,30 +328,25 @@ impl Manager {
         let mut streamed = Vec::new();
         for (mut p, key) in text.lines().filter_map(parse_result) {
             p.at = now_secs();
-            if key.starts_with("http://127.0.0.1:") {
+            let video = if key.starts_with("http://127.0.0.1:") {
                 let bytes = crate::stream::stop(key);
                 let id = key.rsplit('/').next().unwrap_or("");
-                if let Some(i) = self.watch.items.iter_mut().find(|i| i.id == id) {
+                self.watch.items.iter_mut().find(|i| i.id == id).map(|i| {
                     i.progress = p;
                     i.at = p.at;
                     // am Ende meldet der Player keine Position
                     let end = if p.finished { ms_to_played((i.length * 1000.0) as u64, &i.cuts) } else { p.pos };
                     streamed.push((i.clone(), end, bytes));
-                    if p.finished {
-                        seen.push(i.key());
-                    } else {
-                        places.push((i.key(), i.title.clone(), p, i.cuts.clone()));
-                    }
-                }
+                    (i.key(), i.title.clone(), i.cuts.clone())
+                })
             } else {
-                if let Some(j) = self.jobs.iter().find(|j| j.file().as_deref() == Some(key)) {
-                    if p.finished {
-                        seen.push(j.video_key());
-                    } else {
-                        places.push((j.video_key(), j.title(), p, j.cuts().to_vec()));
-                    }
-                }
                 self.watch.files.insert(key.to_string(), p);
+                self.jobs.iter().find(|j| j.file().as_deref() == Some(key)).map(|j| (j.video_key(), j.title(), j.cuts().to_vec()))
+            };
+            match video {
+                Some((key, ..)) if p.finished => seen.push(key),
+                Some((key, title, cuts)) => places.push((key, title, p, cuts)),
+                None => {}
             }
         }
         for (item, end, bytes) in streamed {
@@ -363,7 +360,7 @@ impl Manager {
             // Stream und geladene Datei desselben Videos gemeinsam weiterfuehren
             self.put_position(&key, ms_to_original(p.pos, &cuts), ms_to_original(p.duration, &cuts), p.at);
             // schon einmal zu Ende gesehen: das bleibt so
-            if !self.is_watched(&key) {
+            if !self.sync.store.is_watched(&key) {
                 let data = if p.pos > 0 { position_record(&key, &title, &p, &cuts) } else { Value::Null };
                 self.record("video", &subs::url_of(&key), data);
             }
@@ -429,7 +426,7 @@ impl Manager {
 fn position_record(key: &str, title: &str, p: &Progress, cuts: &[(f64, f64)]) -> Value {
     let url = subs::url_of(key);
     if p.finished {
-        return json!({ "url": url, "title": title, "watched": true });
+        return watched_record(&url, title);
     }
     let secs = |ms| ms_to_original(ms, cuts) as f64 / 1000.0;
     json!({ "url": url, "title": title, "watched": false, "pos": secs(p.pos), "dur": secs(p.duration), "at": p.at })
