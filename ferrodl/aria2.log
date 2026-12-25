@@ -1,2 +1,0 @@
-2026-12-25 06:59:44.576745 [ERROR] [HttpListenCommand.cc:112] IPv6 RPC: failed to bind TCP port 6801
-Exception: [SocketCore.cc:312] errorCode=1 Failed to bind a socket, cause: Name or service not known

@@ -48,7 +48,8 @@ per JSON-RPC gesteuert.
 - **Kanäle:** nach Namen suchen oder per Link oder `@name` abonnieren, einen Kanal aus der YouTube-App teilen oder eine Liste
   importieren (CSV-Export aus Hyperbolic oder Google Takeout).
 - Kein YouTube-Konto nötig: Neue Videos kommen aus dem öffentlichen RSS-Feed je Kanal (je 15 Videos, ohne
-  Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Abos und Merkliste
+  Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Antwortet
+  der Feed nicht, liest FerroDL die Videos von der Kanalseite (Zeiten dann nur ungefähr). Abos und Merkliste
   liegen nur auf dem Gerät (`subs.json`), Vorschaubilder kommen von `i.ytimg.com`.
 
 ### Statistik und Sync

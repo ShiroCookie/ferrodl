@@ -266,7 +266,7 @@ fn extract_json(url: &str, quality: Quality) -> Result<String, ExtractError> {
 }
 
 /// Java-Extraktor nach Kanaelen fragen; `cli` = Name der Abfrage im Desktop-Programm
-fn channel_json(_method: &str, _cli: &str, text: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn channel_json(_method: &str, _cli: &str, text: &str) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     let json = crate::android_share::channel_query(_method, text).ok_or("Java-Extraktor nicht erreichbar")?;
     #[cfg(not(target_os = "android"))]

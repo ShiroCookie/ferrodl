@@ -117,7 +117,7 @@ pub fn pick_import() -> bool {
     call_static(|env, class| env.call_static_method(class, "pickImport", "()Z", &[])?.z()).unwrap_or(false)
 }
 
-/// Kanal-Link aufloesen ("channelId") oder Kanaele suchen ("searchChannels").
+/// Kanal-Link aufloesen ("channelId"), Kanaele suchen ("searchChannels") oder Videos ("channelVideos").
 /// Blockiert: Netzwerk. Antwort als JSON.
 pub fn channel_query(method: &str, text: &str) -> Option<String> {
     call_static(|env, class| {

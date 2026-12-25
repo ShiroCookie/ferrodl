@@ -848,6 +848,7 @@ fn dir_writable(dir: &Path) -> bool {
 pub fn desktop_platform() -> Platform {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"))
         .join("ferrodl");

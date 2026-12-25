@@ -52,7 +52,8 @@ public final class VideoExtractor {
         new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true,
                 StandardCharsets.UTF_8).println(args.length > 1 && args[1].equals("channel")
                 ? channelId(args[0]) : args.length > 1 && args[1].equals("search")
-                ? searchChannels(args[0]) : extract(args[0], args.length > 1 ? args[1] : "best"));
+                ? searchChannels(args[0]) : args.length > 1 && args[1].equals("videos")
+                ? channelVideos(args[0]) : extract(args[0], args.length > 1 ? args[1] : "best"));
     }
 
     /** Kanal-ID ("UC...") zu einem YouTube-Kanal-Link. Ergebnis: {"id":"..."} oder {"error":"..."} */
@@ -93,6 +94,46 @@ public final class VideoExtractor {
             return w.append("]}").toString();
         } catch (org.schabi.newpipe.extractor.search.SearchExtractor.NothingFoundException e) {
             return "{\"channels\":[]}";
+        } catch (Throwable e) {
+            return error(false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
+    }
+
+    /** So viele Videos wie im RSS-Feed: aeltere wuerden sonst als neu gelten */
+    private static final int CHANNEL_VIDEOS = 15;
+
+    /**
+     * Neueste Videos von der Kanalseite (Tab "Videos"), falls der RSS-Feed streikt. YouTube nennt
+     * dort nur ungefaehre Zeiten ("vor 2 Tagen").
+     * Ergebnis: {"name":"...","videos":[{"url","title","published"}]} oder {"error":"..."}
+     */
+    public static String channelVideos(String id) {
+        try {
+            init();
+            org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor t =
+                    org.schabi.newpipe.extractor.ServiceList.YouTube.getChannelTabExtractorFromId(
+                            "channel/" + id, org.schabi.newpipe.extractor.channel.tabs.ChannelTabs.VIDEOS);
+            t.fetchPage();
+            String name = "";
+            int n = 0;
+            StringBuilder w = new StringBuilder("{\"videos\":[");
+            for (org.schabi.newpipe.extractor.InfoItem i : t.getInitialPage().getItems()) {
+                if (!(i instanceof org.schabi.newpipe.extractor.stream.StreamInfoItem)) continue;
+                if (++n > CHANNEL_VIDEOS) break;
+                org.schabi.newpipe.extractor.stream.StreamInfoItem v =
+                        (org.schabi.newpipe.extractor.stream.StreamInfoItem) i;
+                if (name.isEmpty() && v.getUploaderName() != null) name = v.getUploaderName();
+                // angekuendigte Premieren haben kein Datum, Mitglieder-Videos stehen auch nicht im Feed
+                if (v.getUploadDate() == null || v.getContentAvailability()
+                        == org.schabi.newpipe.extractor.stream.ContentAvailability.MEMBERSHIP) continue;
+                if (w.charAt(w.length() - 1) == '}') w.append(',');
+                w.append("{\"url\":").append(quote(v.getUrl()));
+                field(w, "title", v.getName());
+                w.append(",\"published\":").append(v.getUploadDate().getInstant().getEpochSecond()).append('}');
+            }
+            w.append(']');
+            field(w, "name", name);
+            return w.append('}').toString();
         } catch (Throwable e) {
             return error(false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
         }

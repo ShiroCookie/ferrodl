@@ -27,6 +27,8 @@ pub struct Video {
     pub channel: String,
     /// Unix-Sekunden
     pub published: u64,
+    /// `published` ist nur ungefaehr (von der Kanalseite statt aus dem Feed)
+    pub about: bool,
     /// seit wann in der Liste; 0 = war beim Abonnieren schon da (nicht "neu")
     pub added: u64,
     pub seen: bool,
@@ -106,7 +108,15 @@ impl Store {
         let first = !self.videos.iter().any(|v| v.channel == channel);
         for f in fetched {
             match self.videos.iter_mut().find(|v| v.id == f.id) {
-                Some(v) => v.title = f.title,
+                Some(v) => {
+                    v.title = f.title;
+                    // genaue Zeit vor ungefaehrer; die ungefaehre liegt nie viel zu frueh
+                    if !f.about {
+                        (v.published, v.about) = (f.published, false);
+                    } else if v.about {
+                        v.published = v.published.min(f.published);
+                    }
+                }
                 None => self.videos.push(Video { channel: channel.into(), added: if first { 0 } else { now }, ..f }),
             }
         }
@@ -271,6 +281,30 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 /// Kanal-Feed holen: (Kanalname, Videos). Die Playlist "UULF…" enthaelt nur normale Videos,
 /// also keine Shorts, Livestreams oder Videos nur fuer Mitglieder.
 pub fn fetch(channel: &str) -> Result<(String, Vec<Video>), String> {
+    // YouTubes Feed antwortet zeitweise nur mit 503: dann von der Kanalseite
+    fetch_feed(channel).or_else(|e| match crate::video::channel_json("channelVideos", "videos", channel) {
+        Ok(v) => parse_page(&v).filter(|(_, list)| !list.is_empty()).ok_or(e),
+        Err(_) => Err(e),
+    })
+}
+
+/// Antwort von VideoExtractor.channelVideos, neueste zuerst
+fn parse_page(v: &serde_json::Value) -> Option<(String, Vec<Video>)> {
+    let list = v["videos"].as_array()?;
+    let videos = list.iter().enumerate().filter_map(|(i, e)| {
+        Some(Video {
+            id: youtube_id(e["url"].as_str()?)?,
+            title: e["title"].as_str()?.to_string(),
+            // oft ist nur der Tag bekannt: Sekunden halten die Reihenfolge
+            published: e["published"].as_u64()? + (list.len() - i) as u64,
+            about: true,
+            ..Default::default()
+        })
+    });
+    Some((v["name"].as_str().unwrap_or_default().to_string(), videos.collect()))
+}
+
+fn fetch_feed(channel: &str) -> Result<(String, Vec<Video>), String> {
     let base = "https://www.youtube.com/feeds/videos.xml";
     let videos = get(&format!("{base}?playlist_id=UULF{}", channel.trim_start_matches("UC")))?;
     if let Some(xml) = videos {
@@ -451,5 +485,26 @@ mod tests {
         s.remove_channel(UC);
         assert!(s.videos.is_empty() && s.channels.is_empty());
         assert!(matches_search("Rust lernen", "Kanal X", "kanal rust") && !matches_search("a", "b", "c"));
+    }
+
+    #[test]
+    fn channel_page_as_fallback() {
+        let url = |id: &str| format!("https://www.youtube.com/watch?v={id}");
+        let page = |t: u64| serde_json::json!({ "name": "Kanal", "videos": [
+            { "url": url("bbbbbbbbbbb"), "title": "B", "published": t }, { "url": url("aaaaaaaaaaa"), "title": "A", "published": t },
+            { "url": "https://example.com", "title": "x", "published": t }, { "title": 5 }] });
+        let ids = |s: &Store| s.videos.iter().map(|v| (v.id.as_bytes()[0] as char, v.published)).collect::<Vec<_>>();
+        let (name, list) = parse_page(&page(5000)).unwrap();
+        assert_eq!(name, "Kanal");
+        let mut s = Store::default();
+        s.merge(UC, list, 9000);
+        assert_eq!(ids(&s), [('b', 5004), ('a', 5003)]);
+        // spaeter ungefaehrer, dann genau aus dem Feed, dann wieder ungefaehr
+        s.merge(UC, parse_page(&page(6000)).unwrap().1, 9000);
+        assert_eq!(ids(&s), [('b', 5004), ('a', 5003)]);
+        s.merge(UC, vec![Video { id: "aaaaaaaaaaa".into(), published: 4000, ..Default::default() }], 9000);
+        s.merge(UC, parse_page(&page(3000)).unwrap().1, 9000);
+        assert_eq!(ids(&s), [('a', 4000), ('b', 3004)]);
+        assert!(parse_page(&serde_json::json!({ "error": "weg" })).is_none());
     }
 }

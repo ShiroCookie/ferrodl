@@ -156,6 +156,11 @@ public class MainActivity extends NativeActivity {
         return VideoExtractor.channelId(url);
     }
 
+    /** Aus Rust: neueste Videos von der Kanalseite. */
+    public static String channelVideos(String id) {
+        return VideoExtractor.channelVideos(id);
+    }
+
     /** Aus Rust: YouTube-Kanaele nach Namen suchen. */
     public static String searchChannels(String query) {
         return VideoExtractor.searchChannels(query);
