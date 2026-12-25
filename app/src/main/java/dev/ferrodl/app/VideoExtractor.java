@@ -51,7 +51,8 @@ public final class VideoExtractor {
     public static void main(String[] args) {
         new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true,
                 StandardCharsets.UTF_8).println(args.length > 1 && args[1].equals("channel")
-                ? channelId(args[0]) : extract(args[0], args.length > 1 ? args[1] : "best"));
+                ? channelId(args[0]) : args.length > 1 && args[1].equals("search")
+                ? searchChannels(args[0]) : extract(args[0], args.length > 1 ? args[1] : "best"));
     }
 
     /** Kanal-ID ("UC...") zu einem YouTube-Kanal-Link. Ergebnis: {"id":"..."} oder {"error":"..."} */
@@ -62,6 +63,36 @@ public final class VideoExtractor {
                     org.schabi.newpipe.extractor.ServiceList.YouTube.getChannelExtractor(url);
             c.fetchPage();
             return "{\"id\":" + quote(c.getId()) + "}";
+        } catch (Throwable e) {
+            return error(false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * YouTube-Kanaele nach Namen suchen (erste Ergebnisseite).
+     * Ergebnis: {"channels":[{"url","name","subscribers","verified"}]} oder {"error":"..."}
+     */
+    public static String searchChannels(String query) {
+        try {
+            init();
+            org.schabi.newpipe.extractor.search.SearchExtractor s =
+                    org.schabi.newpipe.extractor.ServiceList.YouTube.getSearchExtractor(
+                            query, java.util.Collections.singletonList("channels"), "");
+            s.fetchPage();
+            StringBuilder w = new StringBuilder("{\"channels\":[");
+            for (org.schabi.newpipe.extractor.InfoItem i : s.getInitialPage().getItems()) {
+                if (!(i instanceof org.schabi.newpipe.extractor.channel.ChannelInfoItem)) continue;
+                org.schabi.newpipe.extractor.channel.ChannelInfoItem c =
+                        (org.schabi.newpipe.extractor.channel.ChannelInfoItem) i;
+                if (w.charAt(w.length() - 1) == '}') w.append(',');
+                w.append("{\"url\":").append(quote(c.getUrl()));
+                field(w, "name", c.getName());
+                w.append(",\"subscribers\":").append(c.getSubscriberCount())
+                        .append(",\"verified\":").append(c.isVerified()).append('}');
+            }
+            return w.append("]}").toString();
+        } catch (org.schabi.newpipe.extractor.search.SearchExtractor.NothingFoundException e) {
+            return "{\"channels\":[]}";
         } catch (Throwable e) {
             return error(false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
         }

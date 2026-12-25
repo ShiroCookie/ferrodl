@@ -212,6 +212,12 @@ pub fn channel_url(text: &str) -> Option<String> {
     matches!(first, "channel" | "c" | "user").then(|| format!("https://www.youtube.com/{first}/{name}"))
 }
 
+/// Eingabe ist ein Link (auch ohne https), kein Suchwort. "AC/DC" ist keiner.
+pub fn is_link(text: &str) -> bool {
+    let t = text.trim();
+    t.contains("://") || (!t.contains(char::is_whitespace) && youtube_path(t).is_some())
+}
+
 pub fn channel_id_in(url: &str) -> Option<String> {
     let (_, path, _) = youtube_path(url)?;
     let id = path.strip_prefix("channel/")?.split('/').next()?;
@@ -399,6 +405,9 @@ mod tests {
         assert_eq!(channel_url("https://youtube.com/@Test/videos?si=1").as_deref(), Some("https://www.youtube.com/@Test"));
         assert_eq!(channel_url("@Test").as_deref(), Some("https://www.youtube.com/@Test"));
         assert_eq!(channel_url("https://www.youtube.com/playlist?list=PL1"), None);
+        for (t, link) in [("veritasium", false), ("AC/DC", false), ("zwei Worte", false), ("youtube.com/watch?v=x", true), ("https://example.com", true)] {
+            assert_eq!((channel_url(t), is_link(t)), (None, link), "{t}");
+        }
         assert_eq!(channel_id_in(&channel_url(&format!("https://www.youtube.com/channel/{UC}/about")).unwrap()).as_deref(), Some(UC));
     }
 

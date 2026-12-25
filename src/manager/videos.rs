@@ -4,6 +4,7 @@ use super::jobs::{JobState, VideoJob};
 use super::watch::clock;
 use super::{AddOpts, Cmd, Manager};
 use crate::subs::{self, Later, Store, Video};
+use crate::video::Channel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ const MAX_SHOWN: usize = 400;
 const HOME_NEW: usize = 12;
 
 pub enum VideoCmd {
-    /// Kanal-Link, "@name" oder Kanal-ID
+    /// Kanal-Link, "@name" oder Kanal-ID; alles andere wird gesucht
     Subscribe(String),
     Import(String),
     Unsubscribe(String),
@@ -32,7 +33,11 @@ pub enum VideoCmd {
     ToggleSeen(String),
     /// aus "Weiterschauen" nehmen
     Forget(String),
+    /// Treffer der Kanalsuche schliessen
+    CloseHits,
     // Ergebnisse der Hintergrund-Threads
+    /// Suchwort, Treffer
+    Found(String, Result<Vec<Channel>, String>),
     Resolved(Result<String, String>),
     Fetched(String, Result<(String, Vec<Video>), String>),
     LaterTitle(String, String, String),
@@ -69,11 +74,22 @@ pub struct ChannelRow {
     pub error: bool,
 }
 
+/// Treffer der Kanalsuche
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HitRow {
+    pub id: String,
+    pub name: String,
+    pub info: String,
+    pub subscribed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VideosView {
     pub home: Vec<VideoRow>,
     pub feed: Vec<VideoRow>,
     pub channels: Vec<ChannelRow>,
+    pub hits: Vec<HitRow>,
+    pub hits_query: String,
     pub new_count: usize,
     pub status: String,
     pub hide_seen: bool,
@@ -89,6 +105,9 @@ pub(super) struct Videos {
     pending: usize,
     total: usize,
     resolving: usize,
+    /// zuletzt gesuchter Kanalname und seine Treffer
+    query: String,
+    hits: Vec<Channel>,
     /// Kanaele, die der naechste Durchlauf abruft
     queue: Vec<String>,
     sent: VideosView,
@@ -199,14 +218,51 @@ impl Manager {
         });
     }
 
+    fn search_channel(&mut self, query: &str) {
+        self.videos.hits.clear();
+        self.videos.query = query.to_string();
+        if query.is_empty() {
+            return;
+        }
+        self.videos.resolving += 1;
+        let (tx, query) = (self.tx.clone(), query.to_string());
+        std::thread::spawn(move || {
+            let r = crate::video::search_channels(&query);
+            let _ = tx.send(Cmd::Videos(VideoCmd::Found(query, r)));
+        });
+    }
+
     pub(super) fn video_cmd(&mut self, cmd: VideoCmd) -> Result<(), String> {
         match cmd {
             VideoCmd::Subscribe(text) => {
-                let url = subs::channel_url(&text)
-                    .ok_or("Das ist kein YouTube-Kanal. Beispiel: https://www.youtube.com/@name")?;
+                let Some(url) = subs::channel_url(&text) else {
+                    if subs::is_link(&text) {
+                        return Err("Das ist kein YouTube-Kanal. Beispiel: https://www.youtube.com/@name".into());
+                    }
+                    self.search_channel(text.trim());
+                    return Ok(());
+                };
                 match subs::channel_id_in(&url) {
-                    Some(id) => self.subscribe(id, ""),
+                    Some(id) => {
+                        let name = self.videos.hits.iter().find(|h| h.id == id).map(|h| h.name.clone());
+                        self.subscribe(id, &name.unwrap_or_default());
+                    }
                     None => self.resolve(vec![url]),
+                }
+            }
+            VideoCmd::CloseHits => {
+                self.videos.query.clear();
+                self.videos.hits.clear();
+            }
+            VideoCmd::Found(query, r) => {
+                self.videos.resolving = self.videos.resolving.saturating_sub(1);
+                // inzwischen anders gesucht oder geschlossen
+                if query != self.videos.query {
+                    return Ok(());
+                }
+                self.videos.hits = r.map_err(|e| format!("Kanalsuche fehlgeschlagen: {e}"))?;
+                if self.videos.hits.is_empty() {
+                    return Err(format!("Kein Kanal zu „{query}“ gefunden."));
                 }
             }
             VideoCmd::Resolved(r) => {
@@ -526,6 +582,17 @@ impl Manager {
                     error: !c.error.is_empty(),
                 })
                 .collect(),
+            hits: v
+                .hits
+                .iter()
+                .map(|h| HitRow {
+                    id: h.id.clone(),
+                    name: h.name.clone(),
+                    info: h.about.clone(),
+                    subscribed: s.channels.iter().any(|c| c.id == h.id),
+                })
+                .collect(),
+            hits_query: v.query.clone(),
             new_count,
             status,
             hide_seen: s.hide_seen,

@@ -265,20 +265,66 @@ fn extract_json(url: &str, quality: Quality) -> Result<String, ExtractError> {
         .ok_or_else(|| ExtractError::Failed(String::from_utf8_lossy(&out.stderr).trim().to_string()))
 }
 
-/// Kanal-ID ("UC…") zu einem Kanal-Link wie youtube.com/@name (blockiert: Netzwerk)
-pub fn channel_id(url: &str) -> Result<String, String> {
+/// Java-Extraktor nach Kanaelen fragen; `cli` = Name der Abfrage im Desktop-Programm
+fn channel_json(_method: &str, _cli: &str, text: &str) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
-    let json = crate::android_share::channel_id(url).ok_or("Java-Extraktor nicht erreichbar")?;
+    let json = crate::android_share::channel_query(_method, text).ok_or("Java-Extraktor nicht erreichbar")?;
     #[cfg(not(target_os = "android"))]
     let json = {
         let cp = std::env::var_os("FERRODL_JAVA_CP").ok_or("FERRODL_JAVA_CP fehlt")?;
-        let out = Command::new("java").arg("-cp").arg(cp).args(["dev.ferrodl.app.VideoExtractor", url, "channel"]).output();
+        let out = Command::new("java").arg("-cp").arg(cp).args(["dev.ferrodl.app.VideoExtractor", text, _cli]).output();
         String::from_utf8_lossy(&out.map_err(|e| e.to_string())?.stdout).into_owned()
     };
-    let v: serde_json::Value = serde_json::from_str(json.trim()).map_err(|e| format!("Antwort unlesbar: {e}"))?;
+    serde_json::from_str(json.trim()).map_err(|e| format!("Antwort unlesbar: {e}"))
+}
+
+/// Kanal-ID ("UC…") zu einem Kanal-Link wie youtube.com/@name (blockiert: Netzwerk)
+pub fn channel_id(url: &str) -> Result<String, String> {
+    let v = channel_json("channelId", "channel", url)?;
     match v["id"].as_str() {
         Some(id) => Ok(id.to_string()),
         None => Err(v["error"].as_str().unwrap_or("Kanal nicht gefunden").to_string()),
+    }
+}
+
+/// Treffer der Kanalsuche
+#[derive(Clone, Debug, PartialEq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    /// "Bestätigt · 21,5 Mio. Abonnenten", soweit bekannt
+    pub about: String,
+}
+
+/// YouTube-Kanaele nach Namen suchen (blockiert: Netzwerk)
+pub fn search_channels(query: &str) -> Result<Vec<Channel>, String> {
+    parse_channels(&channel_json("searchChannels", "search", query)?)
+}
+
+fn parse_channels(v: &serde_json::Value) -> Result<Vec<Channel>, String> {
+    let list = v["channels"].as_array().ok_or_else(|| v["error"].as_str().unwrap_or("unbekannter Fehler").to_string())?;
+    let hits = list.iter().filter_map(|c| {
+        let id = crate::subs::channel_id_in(c["url"].as_str()?)?;
+        let name = c["name"].as_str().filter(|n| !n.is_empty())?;
+        let mut about = Vec::new();
+        if c["verified"] == true {
+            about.push("Bestätigt".to_string());
+        }
+        // -1 = unbekannt
+        if let Some(n) = c["subscribers"].as_u64() {
+            about.push(format!("{} Abonnenten", short_count(n)));
+        }
+        Some(Channel { id, name: name.into(), about: about.join(" · ") })
+    });
+    Ok(hits.take(8).collect())
+}
+
+/// 950, 12.300, 21,4 Mio.
+fn short_count(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}.{:03}", n / 1_000, n % 1_000),
+        _ => format!("{} Mio.", format!("{:.1}", n as f64 / 1e6).replace('.', ",").trim_end_matches(",0")),
     }
 }
 
@@ -629,6 +675,21 @@ pub fn file_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_search_results() {
+        let id = "UCsBjURrPoezykLs9EqgamOA";
+        let v = serde_json::json!({"channels": [
+            {"url": format!("https://www.youtube.com/channel/{id}"), "name": "Fireship", "subscribers": 4_120_000, "verified": true},
+            {"url": format!("https://www.youtube.com/channel/{id}"), "name": "Klein", "subscribers": -1, "verified": false},
+            {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "name": "Ein Video"}, null]});
+        let c = parse_channels(&v).unwrap();
+        assert_eq!(c.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.about.as_str())).collect::<Vec<_>>(),
+            [(id, "Fireship", "Bestätigt · 4,1 Mio. Abonnenten"), (id, "Klein", "")]);
+        assert_eq!(parse_channels(&serde_json::json!({"channels": []})), Ok(vec![]));
+        assert_eq!(parse_channels(&serde_json::json!({"ok": false, "error": "kein Netz"})), Err("kein Netz".into()));
+        assert_eq!([950, 12_045, 21_400_000, 3_000_000].map(short_count), ["950", "12.045", "21,4 Mio.", "3 Mio."]);
+    }
 
     #[test]
     fn urls() {

@@ -45,7 +45,7 @@ per JSON-RPC gesteuert.
   aus den Abos. Jede Kachel: Abspielen (Geladenes von der Platte, sonst als Stream), Laden, Später, Gesehen.
 - **Abos:** alle Videos der abonnierten Kanäle mit Suche, Kanalfilter und „Nur ungesehene“. Die Zahl am Tab
   zeigt neue Videos. Zu Ende Geschautes gilt automatisch als gesehen.
-- **Kanäle:** per Link oder `@name` abonnieren, einen Kanal aus der YouTube-App teilen oder eine Liste
+- **Kanäle:** nach Namen suchen oder per Link oder `@name` abonnieren, einen Kanal aus der YouTube-App teilen oder eine Liste
   importieren (CSV-Export aus Hyperbolic oder Google Takeout).
 - Kein YouTube-Konto nötig: Neue Videos kommen aus dem öffentlichen RSS-Feed je Kanal (je 15 Videos, ohne
   Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Abos und Merkliste

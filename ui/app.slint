@@ -55,6 +55,13 @@ export struct ChannelItem {
     error: bool,
 }
 
+export struct ChannelHit {
+    id: string,
+    name: string,
+    info: string,
+    subscribed: bool,
+}
+
 export struct StatCard {
     label: string,
     value: string,
@@ -830,6 +837,8 @@ export component AppWindow inherits Window {
     in property <[VideoItem]> videos-home;
     in property <[VideoItem]> videos-feed;
     in property <[ChannelItem]> channels;
+    in property <[ChannelHit]> channel-hits;
+    in property <string> hits-query;
     // 0 = Start, 1 = Abos, 2 = Kanaele
     in-out property <int> videos-tab;
     in property <int> new-count;
@@ -856,6 +865,7 @@ export component AppWindow inherits Window {
     callback videos-refresh();
     callback videos-visited();
     callback subscribe(string);
+    callback close-hits();
     callback unsubscribe(string);
     callback import-channels();
 
@@ -1831,7 +1841,7 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 TextField {
                     text <=> root.channel-input;
-                    placeholder: "Kanal-Link oder @name";
+                    placeholder: "Kanal suchen, Link oder @name";
                     accepted(t) => {
                         root.subscribe(t);
                         root.channel-input = "";
@@ -1842,7 +1852,7 @@ export component AppWindow inherits Window {
                     PillButton {
                         compact: true;
                         kind: "filled";
-                        text: "Abonnieren";
+                        text: "Suchen";
                         enabled: root.channel-input != "";
                         clicked => {
                             root.subscribe(root.channel-input);
@@ -1855,6 +1865,22 @@ export component AppWindow inherits Window {
                         clicked => { root.import-channels(); }
                     }
                     Rectangle { }
+                }
+                if root.channel-hits.length > 0 : HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Treffer zu „" + root.hits-query + "“";
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        color: Palette.foreground;
+                    }
+                    PillButton {
+                        compact: true;
+                        text: "Schließen";
+                        clicked => { root.close-hits(); }
+                    }
                 }
             }
             if root.videos-tab != 2 && (root.videos-tab == 0 ? root.videos-home : root.videos-feed).length == 0 : Rectangle {
@@ -1927,7 +1953,49 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.videos-tab == 2 : ListView {
+            if root.videos-tab == 2 && root.channel-hits.length > 0 : ListView {
+                vertical-stretch: 1;
+                for h in root.channel-hits : VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 14px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: h.name;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    color: Palette.foreground;
+                                }
+                                if h.info != "" : Text {
+                                    text: h.info;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    color: Palette.foreground.with-alpha(0.65);
+                                }
+                            }
+                            PillButton {
+                                compact: true;
+                                kind: h.subscribed ? "outline" : "filled";
+                                enabled: !h.subscribed;
+                                text: h.subscribed ? "Abonniert" : "Abonnieren";
+                                clicked => { root.subscribe(h.id); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.videos-tab == 2 && root.channel-hits.length == 0 : ListView {
                 vertical-stretch: 1;
                 for c in root.channels : VerticalLayout {
                     padding-left: 12px;

@@ -156,6 +156,11 @@ public class MainActivity extends NativeActivity {
         return VideoExtractor.channelId(url);
     }
 
+    /** Aus Rust: YouTube-Kanaele nach Namen suchen. */
+    public static String searchChannels(String query) {
+        return VideoExtractor.searchChannels(query);
+    }
+
     /** Aus Rust: Abo-Liste (CSV) auswaehlen lassen; der Inhalt kommt ueber takeImport. */
     public static boolean pickImport() {
         final MainActivity a = current;

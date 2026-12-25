@@ -205,6 +205,9 @@ fn update_videos(ui: &AppWindow, v: manager::videos::VideosView) {
     update_rows(ui.get_videos_feed(), v.feed.into_iter().map(to_video).collect());
     let channels = v.channels.into_iter().map(|c| ChannelItem { id: c.id.into(), name: c.name.into(), info: c.info.into(), error: c.error });
     update_rows(ui.get_channels(), channels.collect());
+    let hits = v.hits.into_iter().map(|h| ChannelHit { id: h.id.into(), name: h.name.into(), info: h.info.into(), subscribed: h.subscribed });
+    update_rows(ui.get_channel_hits(), hits.collect());
+    ui.set_hits_query(v.hits_query.into());
     ui.set_new_count(v.new_count as i32);
     ui.set_videos_status(v.status.into());
     ui.set_hide_seen(v.hide_seen);
@@ -284,6 +287,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.set_videos_home(ModelRc::new(VecModel::<VideoItem>::default()));
     ui.set_videos_feed(ModelRc::new(VecModel::<VideoItem>::default()));
     ui.set_channels(ModelRc::new(VecModel::<ChannelItem>::default()));
+    ui.set_channel_hits(ModelRc::new(VecModel::<ChannelHit>::default()));
     {
         // neues Vorschaubild: Zaehler erhoehen, dann fragen die sichtbaren Kacheln noch einmal
         let weak = ui.as_weak();
@@ -456,6 +460,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.on_videos_refresh({ let v = video.clone(); move || v(VideoCmd::Refresh) });
     ui.on_videos_visited({ let v = video.clone(); move || v(VideoCmd::Visited) });
     ui.on_unsubscribe({ let v = video.clone(); move |id| v(VideoCmd::Unsubscribe(id.to_string())) });
+    ui.on_close_hits({ let v = video.clone(); move || v(VideoCmd::CloseHits) });
     ui.on_subscribe({ let v = video.clone(); move |t| v(VideoCmd::Subscribe(t.to_string())) });
     ui.on_sync_connect({ let s = send.clone(); move |a, k| s(Cmd::Sync(SyncCmd::Connect(a.to_string(), k.to_string()))) });
     ui.set_app_version(sync::app_version().into());
