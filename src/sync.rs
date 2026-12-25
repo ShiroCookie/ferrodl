@@ -401,6 +401,43 @@ mod tests {
         assert!(e.contains("Zugangsschlüssel"));
     }
 
+    /// Grosse Antworten in Teilen, dazu ein eingeschraenkter Schluessel (FERRODL_SYNC_LIMITED)
+    #[test]
+    #[ignore]
+    fn sync_live_limits() {
+        crate::install_tls_provider();
+        let (url, key) = parse_address(&std::env::var("FERRODL_SYNC_LINK").unwrap(), "").unwrap();
+        let store = |key: &str| {
+            let mut s = Store { device: new_device(), ..Default::default() };
+            s.connect(url.clone(), key.into());
+            s
+        };
+        let go = |s: &mut Store| s.finish(run(s.request(), "Test").unwrap(), now_ms());
+        let mut pc = store(&key);
+        go(&mut pc);
+        for part in 0..3 {
+            for i in 0..60 {
+                pc.set("later", &format!("https://example.com/{part}/{i}"), json!({ "title": "x".repeat(50_000) }), now_ms());
+            }
+            go(&mut pc);
+            assert!(!pc.has_unsent());
+        }
+        let mut new = store(&key);
+        let answer = Exchange::new(new.request()).body();
+        let first: Value = ureq::post(format!("{url}/api/sync")).header("Authorization", format!("Bearer {key}"))
+            .send_json(&answer).unwrap().into_body().into_with_config().limit(MAX_ANSWER).read_json().unwrap();
+        let count = first["changes"].as_array().unwrap().len();
+        assert!(first["more"] == true && count < 180);
+        go(&mut new);
+        assert_eq!(new.all("later").count(), 180);
+        eprintln!("{count} von 180 Einträgen im ersten Teil, am Ende alle da");
+        let limited = std::env::var("FERRODL_SYNC_LIMITED").unwrap();
+        pc.connect(url.clone(), limited.clone());
+        eprintln!("{}", run(pc.request(), "Test").unwrap_err());
+        // ein neues Geraet darf mit demselben Schluessel
+        go(&mut store(&limited));
+    }
+
     #[test]
     fn addresses() {
         let p = |a: &str, k: &str| parse_address(a, k).map(|(u, k)| format!("{u} {k}"));
