@@ -356,7 +356,8 @@ impl Manager {
             }
             VideoCmd::Play(key) => {
                 // Geladenes von der Platte, sonst als Stream
-                let file = key.strip_prefix("file:").map(str::to_owned).or_else(|| self.file_of(&key));
+                // Pfade nur, wenn FerroDL die Datei selbst kennt
+                let file = key.strip_prefix("file:").filter(|p| self.file_progress(p).is_some()).map(str::to_owned).or_else(|| self.file_of(&key));
                 match file {
                     Some(path) => {
                         // noch nicht angefangen, aber schon gestreamt? Dann dort weiter
@@ -367,7 +368,12 @@ impl Manager {
                 }
             }
             VideoCmd::Load(key) => {
-                self.start_video(subs::url_of(&key), &AddOpts::default());
+                // sonst wuerde daraus ein gewoehnlicher Download von irgendwoher
+                let url = subs::url_of(&key);
+                if !crate::video::is_video_url(&url) {
+                    return Err("FerroDL kennt diese Video-Seite nicht. Den Link kannst du unter Downloads → „+ Neu“ laden.".into());
+                }
+                self.start_video(url, &AddOpts::default());
             }
             VideoCmd::ToggleLater(key) => {
                 if self.videos.store.is_later(&key) {

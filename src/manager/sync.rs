@@ -121,6 +121,10 @@ impl Manager {
 
     /// Eigene Aenderung eintragen (`null` = geloescht)
     pub(super) fn record(&mut self, kind: &str, key: &str, data: Value) {
+        // Pfade eigener Dateien gehen niemanden etwas an
+        if !data.is_null() && !key_ok(kind, key) {
+            return;
+        }
         if self.sync.store.set(kind, key, data, now_ms()) {
             self.sync.changed = true;
             self.sync.stats_stale |= STATS_KINDS.contains(&kind);
@@ -193,6 +197,10 @@ impl Manager {
         let video = changes.iter().any(|c| c.kind == "video");
         let subs = video || changes.iter().any(|c| c.kind == "sub" || c.kind == "later");
         for c in changes {
+            // Fremde Daten: andere Geraete koennen alles Moegliche schicken. Bleibt in der Ablage.
+            if !key_ok(&c.kind, &c.key) {
+                continue;
+            }
             let d = &c.data;
             match c.kind.as_str() {
                 "sub" => {
@@ -231,8 +239,9 @@ impl Manager {
                     if watched || d.is_null() {
                         self.drop_position(&key, watched);
                     } else {
-                        let ms = |k: &str| (num(d, k).max(0.0) * 1000.0) as u64;
-                        self.take_position(&key, text(d, "title"), ms("pos"), ms("dur"), d["at"].as_u64().unwrap_or(0));
+                        // der Player nimmt die Stelle als i32
+                        let ms = |k: &str| ((num(d, k).max(0.0) * 1000.0) as u64).min(i32::MAX as u64);
+                        self.take_position(&key, text(d, "title"), ms("pos"), ms("dur"), d["at"].as_u64().unwrap_or(0).min(now_secs()));
                     }
                 }
                 k => self.sync.stats_stale |= STATS_KINDS.contains(&k),
@@ -296,6 +305,11 @@ impl Manager {
     pub(super) fn stats_view(&mut self) -> Option<StatsView> {
         std::mem::take(&mut self.sync.stats_stale).then(|| stats::view(&self.sync.store))
     }
+}
+
+/// Merkliste und Positionen: der Schluessel ist die Adresse und muss ein Web-Link sein
+fn key_ok(kind: &str, key: &str) -> bool {
+    !matches!(kind, "later" | "video") || crate::probe::is_web(key)
 }
 
 /// Sync-Eintrag fuer ein gesehenes Video
@@ -498,5 +512,51 @@ mod tests {
             .map(|c| (c["kind"].as_str().unwrap().to_string(), c["data"].is_null())).collect();
         sent.sort();
         assert_eq!(sent, [("download".into(), false), ("later".into(), true), ("sub".into(), true), ("video".into(), false)]);
+    }
+
+    /// Ein uebernommenes Geraet darf ueber den Sync weder Dateien oeffnen noch Downloads unterschieben
+    #[test]
+    fn hostile_entries() {
+        let mut f = filled();
+        let want = f.state();
+        let file = f.dir.join("geheim.mp4");
+        std::fs::write(&file, "x").unwrap();
+        let entry = |kind: &str, key: &str, data: Value| json!({ "kind": kind, "key": key, "updated": now_ms() + 1, "device": "x", "data": data });
+        let bad = [format!("file:{}", file.display()), "file:///etc/hosts".into(), "magnet:?xt=urn:btih:1".into(), "javascript:alert(1)".into(),
+            "content://sms".into(), "intent://x#Intent;end".into(), "ftp://example.com/a".into(), "--version".into(), String::new()];
+        let mut changes = vec![
+            entry("sub", "https://example.com/feed", json!({ "channel_id": "../../x", "url": "file:///etc/hosts", "name": "x" })),
+            // riesige und unsinnige Zahlen
+            entry("video", "https://youtu.be/aqz-KE-bpKQ", json!({ "pos": 1e300, "dur": 1e300, "at": u64::MAX, "title": "x" })),
+            entry("download", "x/1", json!({ "timestamp": 1e300, "duration": 1e300, "bytes": 1e300, "site": "x", "title": 5 })),
+            entry("stream", "x/2", json!({ "timestamp": u64::MAX, "watched": -1e300, "bytes": -5, "segments": [{ "start": 1e300, "end": -1e300 }, 7] })),
+            entry("sponsor", "x/3", json!({ "timestamp": "x", "duration": "y", "segments": "z" })),
+            entry("totals", "x", json!({ "videos": 1e300, "bytes": 1e300, "saved": 1e300, "by_category": 3 })),
+        ];
+        for b in &bad {
+            for kind in ["later", "video"] {
+                changes.push(entry(kind, b, json!({ "url": b, "title": "Harmlos", "pos": 100.0, "dur": 200.0, "at": 5 })));
+            }
+        }
+        f.request();
+        f.reply(&json!({ "seq": 9, "changes": changes }));
+        let got = f.state();
+        assert_eq!((&got["abos"], &got["spaeter"]), (&want["abos"], &want["spaeter"]));
+        assert_eq!(got["stelle"].as_object().unwrap().keys().collect::<Vec<_>>(), ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", VIDEO]);
+        // auch keine Loeschung zurueckschicken
+        assert_eq!(f.request()["changes"], json!([]));
+        f.m.videos_view();
+        f.m.stats_view();
+        // selbst wenn so ein Eintrag schon in der Liste steht
+        for b in &bad {
+            assert!(f.m.video_cmd(VideoCmd::Play(b.clone())).is_err(), "{b}");
+            assert!(f.m.video_cmd(VideoCmd::Load(b.clone())).is_err(), "{b}");
+        }
+        assert!(f.m.video_cmd(VideoCmd::Load("https://example.com/a.apk".into())).is_err());
+        assert!(!video_link("javascript://youtube.com/watch?v=x") && video_link("https://youtu.be/x"));
+    }
+
+    fn video_link(url: &str) -> bool {
+        crate::video::is_video_url(url)
     }
 }

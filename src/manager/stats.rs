@@ -111,7 +111,7 @@ pub fn view(store: &Store) -> StatsView {
     let mut cats: BTreeMap<&str, f64> = BTreeMap::new();
     let (mut removed, mut skipped, mut marked) = (0.0, 0.0, 0.0);
     for t in store.all("totals").map(|(_, e)| &e.data) {
-        count += num(t, "videos") as u64;
+        count = count.saturating_add(num(t, "videos") as u64);
         size += num(t, "bytes");
         removed += num(t, "saved");
         for (c, s) in t["by_category"].as_object().into_iter().flatten() {

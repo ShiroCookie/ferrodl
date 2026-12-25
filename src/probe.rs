@@ -20,9 +20,14 @@ pub struct Probe {
     pub filename: Option<String>,
 }
 
+/// Nur http:// und https://
+pub fn is_web(url: &str) -> bool {
+    let scheme = url.split_once("://").map_or("", |(s, _)| s);
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}
+
 pub fn probe(url: &str, user_agent: &str) -> Probe {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+    if !is_web(url) {
         return Probe { ranges: RangeSupport::Unknown("kein HTTP-Link".into()), size: None, filename: None };
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()

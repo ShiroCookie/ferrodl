@@ -209,7 +209,7 @@ pub enum ExtractError {
 /// Schnelle Vorpruefung: Links, die NewPipeExtractor kennt. Alles andere bleibt ein
 /// normaler Download (der Extraktor bestaetigt bzw. lehnt anschliessend selbst ab).
 pub fn is_video_url(url: &str) -> bool {
-    let Some(rest) = url.split_once("://").map(|(_, r)| r) else { return false };
+    let Some((_, rest)) = url.split_once("://").filter(|_| crate::probe::is_web(url)) else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
     let host = host.rsplit('@').next().unwrap_or(&host).split(':').next().unwrap_or("");
     let is = |d: &str| host == d || host.ends_with(&format!(".{d}"));
