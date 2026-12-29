@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -24,6 +25,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Rational;
 import android.view.GestureDetector;
@@ -36,7 +38,6 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -82,16 +83,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private int startAt;
     /** Millisekunden; pos < 0: noch nichts abgespielt */
     private long pos = -1, duration;
-    private boolean loadPending, reported, paused, started, holding, dragging, pausedByFocus;
+    private boolean loadPending, reported, failed, paused, started, holding, dragging, pausedByFocus;
     private double aspect;
     private float speed = 1f;
 
     private FrameLayout controls;
+    private LinearLayout middle, bottom;
     private TextView titleView, time, total, speedButton, message;
     private ImageButton play;
     private SeekBar bar;
-    private View speeds;
-    private LinearLayout speedList;
+    private LinearLayout speeds;
     private ProgressBar busy;
 
     private AudioManager audio;
@@ -201,8 +202,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         reported = false;
         loadPending = true;
         titleView.setText(title);
-        message.setVisibility(View.GONE);
+        setFailed(false);
+        note(null);
         busy.setVisibility(View.VISIBLE);
+        bar.setMax(Math.max(1, startAt));
+        total.setText("");
         showPosition(startAt);
         setPaused(false);
         showControls(true);
@@ -269,9 +273,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private void report(boolean last) {
         if (reported || key == null) return;
         reported = last;
-        // nie richtig angefangen: gemerkte Stelle nicht ueberschreiben
         if (pos >= 0) Player.report(this, key, pos, duration, last);
-        else if (last) Player.report(this, key, startAt, duration, true);
+        else if (last) Player.report(this, key, startAt, -1, true); // nie angefangen
     }
 
     private void ended() {
@@ -426,10 +429,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private void fail(String text) {
         report(true);
         busy.setVisibility(View.GONE);
-        message.setText(text);
-        message.setVisibility(View.VISIBLE);
+        setFailed(true);
+        note(text);
         showControls(true);
-        ui.removeCallbacks(hide);
+    }
+
+    /** Fehlerseite: nur Titel, Meldung und Schliessen */
+    private void setFailed(boolean on) {
+        failed = on;
+        middle.setVisibility(on ? View.GONE : View.VISIBLE);
+        bottom.setVisibility(on ? View.GONE : View.VISIBLE);
+    }
+
+    /** Einblendung ueber dem Bild; null: weg */
+    private void note(String text) {
+        message.setText(text);
+        message.setVisibility(text == null ? View.GONE : View.VISIBLE);
     }
 
     // ------------------------------------------------------------ Steuerung
@@ -484,8 +499,77 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         if (holding == on || mpv == null) return;
         holding = on;
         mpv.setPropertyDouble("speed", on ? Math.max(HOLD_SPEED, speed) : speed);
-        message.setText(speedText(HOLD_SPEED) + " solange du hältst");
-        message.setVisibility(on ? View.VISIBLE : View.GONE);
+        note(on ? speedText(Math.max(HOLD_SPEED, speed)) + ", solange du hältst" : null);
+    }
+
+    // Wischen wie in der App mpv: waagerecht spulen, links Helligkeit, rechts Lautstaerke
+    private static final int NONE = 0, SEEK = 1, BRIGHTNESS = 2, VOLUME = 3, IGNORE = 4;
+    /** Einmal quer ueber den Bildschirm */
+    private static final long SWIPE_SEEK = 150_000;
+    private int swipe;
+    private float swipeFrom;
+    private long swipeTo;
+
+    private void swipe(MotionEvent from, MotionEvent to, View area) {
+        float dx = to.getX() - from.getX(), dy = from.getY() - to.getY();
+        int w = area.getWidth(), h = area.getHeight();
+        if (swipe == NONE) {
+            // am Rand beginnen die Gesten des Systems
+            int edge = dp(28);
+            if (from.getX() < edge || from.getX() > w - edge || from.getY() < edge || from.getY() > h - edge) {
+                swipe = IGNORE;
+            } else if (Math.abs(dx) > Math.abs(dy)) {
+                swipe = pos < 0 ? IGNORE : SEEK;
+                swipeFrom = pos;
+            } else if (from.getX() < w / 2f) {
+                swipe = BRIGHTNESS;
+                swipeFrom = brightness();
+            } else {
+                swipe = VOLUME;
+                swipeFrom = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            }
+        }
+        float level = Math.max(0, Math.min(1, swipeFrom + dy / (h * 0.6f)));
+        switch (swipe) {
+            case SEEK:
+                dragging = true;
+                swipeTo = Math.max(0, Math.min(duration > 0 ? duration : Long.MAX_VALUE, (long) (swipeFrom + dx / w * SWIPE_SEEK)));
+                long by = swipeTo - (long) swipeFrom;
+                showPosition(swipeTo);
+                note(clock(swipeTo) + "  (" + (by < 0 ? "−" : "+") + clock(Math.abs(by)) + ")");
+                break;
+            case BRIGHTNESS:
+                WindowManager.LayoutParams p = getWindow().getAttributes();
+                p.screenBrightness = Math.max(0.01f, level);
+                getWindow().setAttributes(p);
+                note("Helligkeit " + Math.round(level * 100) + " %");
+                break;
+            case VOLUME:
+                int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                try {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(level * max), 0);
+                } catch (SecurityException e) { // "Bitte nicht stoeren"
+                    android.util.Log.w("FerroDL", "Lautstaerke: " + e);
+                }
+                note("Lautstärke " + audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max + " %");
+                break;
+        }
+    }
+
+    private float brightness() {
+        float own = getWindow().getAttributes().screenBrightness;
+        return own >= 0 ? own : Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128) / 255f;
+    }
+
+    private void swipeDone(boolean apply) {
+        int was = swipe;
+        swipe = NONE;
+        if (was == NONE || was == IGNORE) return;
+        note(null);
+        if (was == SEEK) {
+            dragging = false;
+            if (apply) seekTo(swipeTo);
+        }
     }
 
     private void updateState() {
@@ -585,7 +669,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         boolean mini = isInPictureInPictureMode();
         controls.setVisibility(on && !mini ? View.VISIBLE : View.GONE);
         if (!on || mini) speeds.setVisibility(View.GONE);
-        if (on && !paused && !dragging && message.getVisibility() != View.VISIBLE) ui.postDelayed(hide, HIDE_AFTER);
+        if (on && !paused && !dragging && !failed) ui.postDelayed(hide, HIDE_AFTER);
     }
 
     private TextView text(float size) {
@@ -635,14 +719,20 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void showSpeed() {
         speedButton.setText("Tempo " + speedText(speed));
-        speedList.removeAllViews();
+        speeds.removeAllViews();
         for (float s : SPEEDS) {
             TextView c = chip(speedText(s), s == speed);
             c.setOnClickListener(v -> {
                 setSpeed(s);
                 showControls(true);
             });
-            speedList.addView(c);
+            // alle Stufen nebeneinander, auch auf schmalen Bildschirmen ohne Wischen
+            c.setTextSize(13);
+            c.setMinWidth(0);
+            c.setPadding(0, dp(12), 0, dp(12));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            p.setMargins(dp(2), 0, dp(2), 0);
+            speeds.addView(c, p);
         }
     }
 
@@ -671,12 +761,21 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
                 return true;
             }
             @Override public void onLongPress(MotionEvent e) {
-                if (!paused && pos >= 0) hold(true);
+                if (!paused && !failed && pos >= 0) hold(true);
+            }
+            @Override public boolean onScroll(MotionEvent from, MotionEvent to, float x, float y) {
+                if (from != null && !failed && mpv != null && !holding) swipe(from, to, root);
+                return true;
             }
         });
         root.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) hold(false);
-            return g.onTouchEvent(e);
+            boolean used = g.onTouchEvent(e);
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                hold(false);
+                swipeDone(a == MotionEvent.ACTION_UP);
+            }
+            return used;
         });
 
         busy = new ProgressBar(this);
@@ -693,30 +792,26 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         if (canMini()) top.addView(button(R.drawable.player_mini, "Mini-Player", 48, this::enterMini));
         controls.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        LinearLayout middle = row();
+        middle = row();
         play = button(R.drawable.player_pause, "Pause", 72, () -> setPaused(!paused));
         middle.addView(button(R.drawable.player_back, "10 Sekunden zurück", 56, () -> jump(-STEP)));
         middle.addView(play);
         middle.addView(button(R.drawable.player_forward, "10 Sekunden vor", 56, () -> jump(STEP)));
         controls.addView(middle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        LinearLayout bottom = new LinearLayout(this);
+        bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setPadding(dp(8), dp(8), dp(8), dp(8));
         bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[] {0xCC000000, 0}));
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        // auch beim Wischen durch die Stufen offen lassen
-        scroll.setOnScrollChangeListener((v, a, b, c, d) -> showControls(true));
-        speedList = row();
-        scroll.addView(speedList);
-        scroll.setVisibility(View.GONE);
-        speeds = scroll;
-        bottom.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        speeds = row();
+        speeds.setVisibility(View.GONE);
+        bottom.addView(speeds, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout line = row();
         time = text(14);
         total = text(14);
         bar = new SeekBar(this);
+        bar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
                 if (user) time.setText(clock(p));

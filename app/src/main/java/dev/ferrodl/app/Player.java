@@ -71,7 +71,10 @@ final class Player {
         report(ctx, key, known ? data.getIntExtra("position", 0) : -1, data.getIntExtra("duration", 0), true);
     }
 
-    /** `pos` < 0: zu Ende gesehen. `last` = false: laeuft noch (Zeile beginnt mit "~"). */
+    /**
+     * `pos` < 0: zu Ende gesehen. `duration` < 0: nie angefangen, Gemerktes bleibt stehen.
+     * `last` = false: laeuft noch (Zeile beginnt mit "~").
+     */
     static void report(Context ctx, String key, long pos, long duration, boolean last) {
         String line = (last ? "" : "~") + pos + "\t" + duration + "\t" + key.replace('\n', ' ') + "\n";
         try (FileOutputStream o = new FileOutputStream(new File(ctx.getFilesDir(), "player_results.txt"), true)) {

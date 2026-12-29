@@ -104,6 +104,12 @@ fn progress(pos: i64, duration: i64) -> Progress {
     Progress { pos: if pos < 5_000 { 0 } else { pos }, duration, ..Default::default() }
 }
 
+/// Der eingebaute Player konnte das Video nicht starten (Dauer < 0): Gemerktes bleibt stehen
+fn never_started(line: &str) -> Option<&str> {
+    let mut f = line.splitn(3, '\t');
+    f.nth(1)?.starts_with('-').then(|| f.next())?
+}
+
 /// Zeile aus `player_results.txt`; `true`: Schlussmeldung, sonst laeuft die Wiedergabe noch
 fn parse_result(line: &str) -> Option<(Progress, &str, bool)> {
     let running = line.strip_prefix('~');
@@ -334,7 +340,11 @@ impl Manager {
         let mut seen = Vec::new();
         let mut places = Vec::new();
         let mut streamed = Vec::new();
-        for (mut p, key, last) in text.lines().filter_map(parse_result) {
+        for key in text.lines().filter_map(never_started) {
+            crate::stream::stop(key);
+        }
+        let started = text.lines().filter(|l| never_started(l).is_none());
+        for (mut p, key, last) in started.filter_map(parse_result) {
             // "zu Ende" zaehlt erst, wenn der Player es am Schluss meldet
             if !last && p.finished {
                 continue;
@@ -511,6 +521,8 @@ mod tests {
         // kurzes Video, Laenge unbekannt
         assert!(!progress(10_000, 15_000).finished);
         assert_eq!(progress(9000, 0).pos, 9000);
+        assert_eq!(never_started("90000\t-1\t/a"), Some("/a"));
+        assert_eq!(never_started("-1\t600000\t/a"), None);
         assert!(!parse_result("~90000\t600000\t/a").unwrap().2);
         let (p, key, last) = parse_result("90000\t600000\t/a/b\tc.mkv").unwrap();
         assert!(last);
