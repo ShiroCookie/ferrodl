@@ -49,6 +49,8 @@ struct Config {
     accent: String,
     /// Tempolimit in Bytes/s, 0 = aus
     speed_limit: u64,
+    /// Videos in einer anderen App statt im eingebauten Player (liest Player.java)
+    external_player: bool,
     /// Videos: Qualitaet, Container, SponsorBlock je Kategorie
     video: video::VideoSettings,
 }
@@ -67,6 +69,7 @@ impl Default for Config {
             avoid_slow: true,
             accent: "#2e7d32".into(),
             speed_limit: 0,
+            external_player: false,
             video: video::VideoSettings::default(),
         }
     }
@@ -321,6 +324,7 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
     ui.set_set_speed_limit(LIMITS.iter().position(|b| *b == cfg.speed_limit).unwrap_or(0) as i32);
     ui.set_multilink_enabled(cfg.multilink);
     ui.set_set_avoid_slow(cfg.avoid_slow);
+    ui.set_set_external_player(cfg.external_player);
     multilink::global().set_avoid_slow(cfg.avoid_slow);
     if let Some(c) = parse_hex_color(&cfg.accent) {
         ui.global::<Theme>().set_accent(c);
@@ -502,6 +506,14 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
             multilink::global().set_avoid_slow(on);
             let mut cfg = load_config(&cfg_path);
             cfg.avoid_slow = on;
+            save_config(&cfg_path, &cfg);
+        }
+    });
+    ui.on_toggle_external_player({
+        let cfg_path = cfg_path.clone();
+        move |on| {
+            let mut cfg = load_config(&cfg_path);
+            cfg.external_player = on;
             save_config(&cfg_path, &cfg);
         }
     });

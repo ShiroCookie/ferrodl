@@ -19,6 +19,8 @@ fun keyValue(env: String, prop: String): String? =
 
 val keystoreFile = keyValue("FERRODL_KEYSTORE", "storeFile")
 
+val abi = (findProperty("abi") ?: "arm64-v8a").toString()
+
 android {
     namespace = "dev.ferrodl.app"
     compileSdk = 35
@@ -31,7 +33,8 @@ android {
         // gleiche Formel wie cargo-apk (0.2.0 = 8192), damit Updates darueber installierbar sind
         versionCode = (vMajor shl 22) or (vMinor shl 12) or vPatch
         versionName = cargoVersion
-        ndk { abiFilters += "arm64-v8a" }
+        // -Pabi=x86_64 nur fuer Tests im Emulator
+        ndk { abiFilters += abi }
     }
 
     signingConfigs {
@@ -76,6 +79,8 @@ dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:${property("newpipeExtractorVersion")}")
     // QR-Code zum Koppeln lesen (reines Java, Apache-2.0)
     implementation("com.google.zxing:core:3.5.3")
+    // eingebauter Player (GPLv3)
+    implementation("dev.jdtech.mpv:libmpv:1.1.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
 
@@ -89,9 +94,13 @@ val cargoBuild by tasks.registering(Exec::class) {
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
     environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
     commandLine(
-        "cargo", "ndk", "-t", "arm64-v8a", "--platform", "26",
+        "cargo", "ndk", "-t", abi, "--platform", "26",
         "-o", layout.buildDirectory.dir("rustJniLibs").get().asFile.absolutePath,
         "build", "--release", "--lib",
     )
 }
 tasks.named("preBuild") { dependsOn(cargoBuild) }
+
+// libmpv verlangt compileSdk 37, nur weil es damit gebaut wurde. Es benutzt bloss Context und
+// Surface und bringt keine Ressourcen mit; die Android-Buildwerkzeuge hier koennen hoechstens 36.
+tasks.matching { it.name.endsWith("AarMetadata") && it.name.startsWith("check") }.configureEach { enabled = false }

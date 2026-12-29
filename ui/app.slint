@@ -832,6 +832,7 @@ export component AppWindow inherits Window {
     in-out property <int> set-max-concurrent: 3;
     in-out property <string> set-download-dir;
     in-out property <bool> set-avoid-slow: true;
+    in-out property <bool> set-external-player;
 
     // ---- Tab "Videos"
     in property <[VideoItem]> videos-home;
@@ -932,6 +933,7 @@ export component AppWindow inherits Window {
     callback clear-finished();
     callback toggle-multilink(bool);
     callback toggle-avoid-slow(bool);
+    callback toggle-external-player(bool);
     callback accent-changed(color);
     callback save-settings(int, int, string, int);
 
@@ -1557,6 +1559,32 @@ export component AppWindow inherits Window {
                         color: Palette.foreground;
                         font-size: 17px;
                         font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: "Videos in anderer App abspielen";
+                                color: Palette.foreground;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Aus: eingebauter Player mit Mini-Player. An: Streams in der App mpv, Dateien in einer App deiner Wahl.";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Palette.foreground.with-alpha(0.65);
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                checked <=> root.set-external-player;
+                                toggled(on) => { root.toggle-external-player(on); }
+                            }
+                        }
                     }
                     Text {
                         text: "Qualität";

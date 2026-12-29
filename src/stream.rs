@@ -131,8 +131,9 @@ pub fn start(info: VideoInfo, url: &str, quality: Quality, keep: &[(f64, Option<
         served: AtomicU64::new(0),
         last: Mutex::new(Instant::now()),
     };
+    // die alte bleibt fuer ihre Schlussmeldung stehen (gelieferte Bytes, siehe `stop`)
     let mut all = srv.sessions.lock().unwrap();
-    for (_, old) in all.drain() {
+    for old in all.values() {
         old.closed.store(true, Ordering::Relaxed);
     }
     all.insert(token, Arc::new(session));
@@ -167,8 +168,10 @@ pub fn activity() -> (bool, bool) {
         s.closed.fetch_or(!keep, Ordering::Relaxed);
         keep
     });
-    let busy = all.values().any(|s| s.last.lock().unwrap().elapsed() < Duration::from_secs(120));
-    (!all.is_empty(), busy)
+    let mut live = all.values().filter(|s| !s.closed.load(Ordering::Relaxed)).peekable();
+    let any = live.peek().is_some();
+    let busy = live.any(|s| s.last.lock().unwrap().elapsed() < Duration::from_secs(120));
+    (any, busy)
 }
 
 struct Open<'a>(&'a Session);
@@ -196,7 +199,7 @@ fn handle(srv: &Server, mut c: TcpStream) -> std::io::Result<()> {
     let mut seg = path.trim_start_matches('/').splitn(2, '/');
     let (token, name) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""));
     let session = srv.sessions.lock().unwrap().get(token).cloned();
-    let Some(s) = session.filter(|_| matches!(method, "GET" | "HEAD")) else {
+    let Some(s) = session.filter(|s| matches!(method, "GET" | "HEAD") && !s.closed.load(Ordering::Relaxed)) else {
         return error(&mut c, "404 Not Found");
     };
     *s.last.lock().unwrap() = Instant::now();

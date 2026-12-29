@@ -17,7 +17,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
-    <!-- pruefen, ob mpv installiert ist (Streaming) -->
+    <!-- pruefen, ob mpv installiert ist (Einstellung "in anderer App abspielen") -->
     <queries>
         <package android:name="is.xyz.mpv" />
     </queries>
@@ -47,7 +47,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Zweiter Teilen-Eintrag: Video sofort in mpv streamen -->
+        <!-- Zweiter Teilen-Eintrag: Video sofort streamen -->
         <activity-alias
             android:name=".PlayShare"
             android:targetActivity=".MainActivity"
@@ -67,6 +67,18 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Eingebauter Player; eigener Task, damit FerroDL neben dem Mini-Player benutzbar bleibt -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="dev.ferrodl.app.player"
+            android:autoRemoveFromRecents="true"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|navigation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
 
         <activity
             android:name=".ScanActivity"

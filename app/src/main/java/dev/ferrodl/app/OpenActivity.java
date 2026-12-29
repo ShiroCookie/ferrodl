@@ -24,6 +24,8 @@ public class OpenActivity extends Activity {
         String error = null;
         if (f == null || !f.isFile()) {
             error = "Datei nicht mehr vorhanden";
+        } else if (MainActivity.isVideo(f) && !Player.external(this)) {
+            Player.internal(this, path, f.getName(), Player.saved(this, path));
         } else {
             Intent v = MainActivity.viewIntent(this, f);
             try {

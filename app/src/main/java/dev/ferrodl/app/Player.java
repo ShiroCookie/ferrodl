@@ -7,10 +7,14 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
- * Startet den Player und nimmt seine Rueckmeldung entgegen (mpv: "position"/"duration" in
- * Millisekunden; ohne Position ist das Video bis zum Ende gelaufen).
+ * Startet den Player: eingebaut (PlayerActivity) oder eine andere App. Eine andere App meldet sich
+ * erst beim Schliessen (mpv: "position"/"duration" in Millisekunden; ohne Position ist das Video
+ * bis zum Ende gelaufen), der eingebaute Player laufend.
  * Sie wird an eine Datei angehaengt, die Rust einliest: so geht sie auch dann nicht verloren,
  * wenn FerroDL inzwischen beendet wurde.
  */
@@ -20,6 +24,32 @@ final class Player {
     private static String last = "";
 
     private Player() {}
+
+    private static JSONObject read(Context ctx, String name) {
+        try {
+            return new JSONObject(new String(Files.readAllBytes(new File(ctx.getFilesDir(), name).toPath()), StandardCharsets.UTF_8));
+        } catch (IOException | JSONException e) {
+            return new JSONObject(); // noch nichts gespeichert
+        }
+    }
+
+    /** Einstellung "Videos in anderer App abspielen" */
+    static boolean external(Context ctx) {
+        return read(ctx, "settings.json").optBoolean("external_player");
+    }
+
+    /** Gemerkte Stelle einer Datei in Millisekunden */
+    static int saved(Context ctx, String path) {
+        JSONObject files = read(ctx, "watch.json").optJSONObject("files");
+        JSONObject p = files == null ? null : files.optJSONObject(path);
+        return p == null ? 0 : p.optInt("pos");
+    }
+
+    /** `key`: Dateipfad oder Stream-Adresse */
+    static void internal(Activity a, String key, String title, int position) {
+        a.startActivity(new Intent(a, PlayerActivity.class).putExtra(PlayerActivity.KEY, key)
+                .putExtra(PlayerActivity.TITLE, title).putExtra(PlayerActivity.POSITION, position));
+    }
 
     static void start(Activity a, Intent v, String key, int position) {
         if (position > 0) v.putExtra("position", position);
@@ -38,8 +68,12 @@ final class Player {
             boolean file = FileProvider.AUTHORITY.equals(data.getData().getAuthority()) && seg.size() == 2;
             key = file ? seg.get(1) : data.getDataString();
         }
-        int pos = known ? data.getIntExtra("position", 0) : -1;
-        String line = pos + "\t" + data.getIntExtra("duration", 0) + "\t" + key.replace('\n', ' ') + "\n";
+        report(ctx, key, known ? data.getIntExtra("position", 0) : -1, data.getIntExtra("duration", 0), true);
+    }
+
+    /** `pos` < 0: zu Ende gesehen. `last` = false: laeuft noch (Zeile beginnt mit "~"). */
+    static void report(Context ctx, String key, long pos, long duration, boolean last) {
+        String line = (last ? "" : "~") + pos + "\t" + duration + "\t" + key.replace('\n', ' ') + "\n";
         try (FileOutputStream o = new FileOutputStream(new File(ctx.getFilesDir(), "player_results.txt"), true)) {
             o.write(line.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {

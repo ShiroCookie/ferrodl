@@ -255,12 +255,16 @@ public class MainActivity extends NativeActivity {
     }
 
     /**
-     * Aus Rust: Stream in mpv abspielen. Nur mpv versteht die Abspielliste (Schnitte, getrennte
-     * Tonspur), deshalb keine App-Auswahl. Rueckgabe: null bei Erfolg, sonst Fehlertext.
+     * Aus Rust: Stream abspielen, eingebaut oder in der App mpv. Nur mpv versteht die Abspielliste
+     * (Schnitte, getrennte Tonspur), deshalb keine App-Auswahl. Rueckgabe: null oder Fehlertext.
      */
     public static String playStream(String url, String title, int position) {
         final MainActivity a = current;
         if (a == null || !visible) return "Bereit, aber FerroDL war nicht im Vordergrund. Bitte noch einmal auf „Abspielen“ tippen.";
+        if (!Player.external(a)) {
+            a.runOnUiThread(() -> Player.internal(a, url, title, position));
+            return null;
+        }
         final Intent v = new Intent(Intent.ACTION_VIEW);
         v.setDataAndType(Uri.parse(url), "video/*");
         v.setPackage("is.xyz.mpv");
@@ -268,7 +272,7 @@ public class MainActivity extends NativeActivity {
         try {
             a.getPackageManager().getPackageInfo("is.xyz.mpv", 0);
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-            return "Zum Abspielen wird die App mpv gebraucht (mpv-android, z. B. aus F-Droid).";
+            return "Die App mpv fehlt (mpv-android, z. B. aus F-Droid). Oder schalte in den Einstellungen „Videos in anderer App abspielen“ aus.";
         }
         a.runOnUiThread(new Runnable() {
             @Override
@@ -317,7 +321,8 @@ public class MainActivity extends NativeActivity {
     }
 
     /**
-     * Aus Rust: fertigen Download mit einer passenden App oeffnen (z. B. mpv), ab position (ms).
+     * Aus Rust: fertigen Download oeffnen, ab position (ms): Videos im eingebauten Player,
+     * alles andere mit einer passenden App.
      * Rueckgabe: null bei Erfolg, sonst Fehlertext.
      */
     public static String openFile(final String path, final int position) {
@@ -325,6 +330,10 @@ public class MainActivity extends NativeActivity {
         if (a == null) return "App ist nicht im Vordergrund";
         File f = new File(path);
         if (!f.isFile()) return "Datei nicht gefunden: " + path;
+        if (isVideo(f) && !Player.external(a)) {
+            a.runOnUiThread(() -> Player.internal(a, path, f.getName(), position));
+            return null;
+        }
         final Intent v = viewIntent(a, f);
         if (v == null) return "Datei kann nicht geöffnet werden";
         a.runOnUiThread(new Runnable() {
@@ -338,6 +347,10 @@ public class MainActivity extends NativeActivity {
             }
         });
         return null;
+    }
+
+    static boolean isVideo(File f) {
+        return FileProvider.mimeOf(f.getName()).startsWith("video/");
     }
 
     /** Datei lesend freigeben und "Ansehen"-Intent dafuer bauen; null, wenn nicht erlaubt. */

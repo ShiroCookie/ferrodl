@@ -1,6 +1,7 @@
 //! Streamen und "weiterschauen": Liste der gestreamten Videos und die Position, bis zu der ein
-//! Stream oder eine heruntergeladene Datei gesehen wurde. Die Position meldet der Player beim
-//! Schliessen; die Java-Seite haengt sie an `player_results.txt` an (ueberlebt ein Prozessende).
+//! Stream oder eine heruntergeladene Datei gesehen wurde. Der eingebaute Player meldet die Position
+//! laufend, eine andere App erst beim Schliessen; die Java-Seite haengt sie an `player_results.txt`
+//! an (ueberlebt ein Prozessende).
 use super::history::now_secs;
 use super::videos::VideoRow;
 use super::{new_gid, url_name, Cmd, Manager, Row};
@@ -15,6 +16,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const MAX_ITEMS: usize = 50;
+/// Laufende Wiedergabe: neue Stelle erst nach so vielen Sekunden Unterschied in den Sync
+const SYNC_STEP: f64 = 60.0;
+/// Schnellstes Abspieltempo (PlayerActivity.SPEEDS)
+const MAX_SPEED: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,10 +104,13 @@ fn progress(pos: i64, duration: i64) -> Progress {
     Progress { pos: if pos < 5_000 { 0 } else { pos }, duration, ..Default::default() }
 }
 
-fn parse_result(line: &str) -> Option<(Progress, &str)> {
+/// Zeile aus `player_results.txt`; `true`: Schlussmeldung, sonst laeuft die Wiedergabe noch
+fn parse_result(line: &str) -> Option<(Progress, &str, bool)> {
+    let running = line.strip_prefix('~');
+    let line = running.unwrap_or(line);
     let mut f = line.splitn(3, '\t');
     let (pos, dur) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
-    Some((progress(pos, dur), f.next().filter(|k| !k.is_empty())?))
+    Some((progress(pos, dur), f.next().filter(|k| !k.is_empty())?, running.is_none()))
 }
 
 impl Manager {
@@ -225,8 +233,8 @@ impl Manager {
         d["duration"] = i.length.into();
         d["sponsorblock"] = (d["sponsorblock"] == true || i.sponsorblock).into();
         // der Player meldet nur die Endposition: Vorspulen darf nicht als geschaut zaehlen,
-        // deshalb hoechstens die vergangene Zeit bei doppeltem Tempo
-        let secs = (end.saturating_sub(i.from) as f64 / 1000.0).min(now.saturating_sub(i.started) as f64 * 2.0);
+        // deshalb hoechstens die vergangene Zeit beim schnellsten Tempo
+        let secs = (end.saturating_sub(i.from) as f64 / 1000.0).min(now.saturating_sub(i.started) as f64 * MAX_SPEED);
         d["watched"] = (num(&d, "watched") + secs).into();
         d["bytes"] = (num(&d, "bytes") + bytes as f64).into();
         // nur Stellen, ueber die die Wiedergabe wirklich hinweg ist; jede zaehlt einmal
@@ -326,17 +334,23 @@ impl Manager {
         let mut seen = Vec::new();
         let mut places = Vec::new();
         let mut streamed = Vec::new();
-        for (mut p, key) in text.lines().filter_map(parse_result) {
+        for (mut p, key, last) in text.lines().filter_map(parse_result) {
+            // "zu Ende" zaehlt erst, wenn der Player es am Schluss meldet
+            if !last && p.finished {
+                continue;
+            }
             p.at = now_secs();
             let video = if key.starts_with("http://127.0.0.1:") {
-                let bytes = crate::stream::stop(key);
+                let bytes = if last { crate::stream::stop(key) } else { 0 };
                 let id = key.rsplit('/').next().unwrap_or("");
                 self.watch.items.iter_mut().find(|i| i.id == id).map(|i| {
                     i.progress = p;
                     i.at = p.at;
                     // am Ende meldet der Player keine Position
                     let end = if p.finished { ms_to_played((i.length * 1000.0) as u64, &i.cuts) } else { p.pos };
-                    streamed.push((i.clone(), end, bytes));
+                    if last {
+                        streamed.push((i.clone(), end, bytes));
+                    }
                     (i.key(), i.title.clone(), i.cuts.clone())
                 })
             } else {
@@ -345,7 +359,7 @@ impl Manager {
             };
             match video {
                 Some((key, ..)) if p.finished => seen.push(key),
-                Some((key, title, cuts)) => places.push((key, title, p, cuts)),
+                Some((key, title, cuts)) => places.push((key, title, p, cuts, last)),
                 None => {}
             }
         }
@@ -356,13 +370,16 @@ impl Manager {
             self.drop_position(&key, true);
             self.mark_seen(&key, true);
         }
-        for (key, title, p, cuts) in places {
+        for (key, title, p, cuts, last) in places {
             // Stream und geladene Datei desselben Videos gemeinsam weiterfuehren
             self.put_position(&key, ms_to_original(p.pos, &cuts), ms_to_original(p.duration, &cuts), p.at);
             // schon einmal zu Ende gesehen: das bleibt so
-            if !self.sync.store.is_watched(&key) {
+            let url = subs::url_of(&key);
+            let synced = self.sync.store.get("video", &url).map_or(0.0, |d| num(d, "pos"));
+            let moved = (ms_to_original(p.pos, &cuts) as f64 / 1000.0 - synced).abs();
+            if !self.sync.store.is_watched(&key) && (last || moved >= SYNC_STEP) {
                 let data = if p.pos > 0 { position_record(&key, &title, &p, &cuts) } else { Value::Null };
-                self.record("video", &subs::url_of(&key), data);
+                self.record("video", &url, data);
             }
         }
         self.save_watch();
@@ -494,7 +511,9 @@ mod tests {
         // kurzes Video, Laenge unbekannt
         assert!(!progress(10_000, 15_000).finished);
         assert_eq!(progress(9000, 0).pos, 9000);
-        let (p, key) = parse_result("90000\t600000\t/a/b\tc.mkv").unwrap();
+        assert!(!parse_result("~90000\t600000\t/a").unwrap().2);
+        let (p, key, last) = parse_result("90000\t600000\t/a/b\tc.mkv").unwrap();
+        assert!(last);
         assert_eq!((p.pos, key), (90_000, "/a/b\tc.mkv"));
         assert!(parse_result("x\t1\tk").is_none());
         assert!(parse_result("1\t1\t").is_none());

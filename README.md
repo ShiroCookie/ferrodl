@@ -31,12 +31,18 @@ per JSON-RPC gesteuert.
   Weil ohne Neukodierung nur an Keyframes geschnitten werden kann, bleibt manchmal ein Rest von wenigen Sekunden.
 - **Container** MKV (Standard, verträgt jeden Codec) oder MP4.
 - **Streamen ohne Download:** „Abspielen“ im Hinzufügen-Dialog oder „Mit FerroDL abspielen“ im Teilen-Menü
-  startet das Video direkt in [mpv](https://github.com/mpv-android/mpv-android). Die zu schneidenden
+  startet das Video sofort im eingebauten Player. Die zu schneidenden
   SponsorBlock-Stellen fehlen dabei sekundengenau (*Markieren* gibt es nur beim Herunterladen). FerroDL reicht
   die Daten über einen kleinen Server weiter, der nur auf dem Gerät und nur mit zufälliger Adresse erreichbar
   ist (`src/stream.rs`), und erneuert abgelaufene Links während der Wiedergabe.
-- **Weiterschauen:** Beim Schließen meldet mpv die Position; Streams und fertige Dateien starten beim
-  nächsten Mal dort. Die letzten 50 gestreamten Videos stehen in der Liste.
+- **Eingebauter Player** (libmpv): Tempo von 0,5× bis 3× (wird gemerkt; Finger auf dem Bild halten = 2×),
+  Doppeltippen links/rechts springt 10 Sekunden. Beim Wechsel in eine andere App läuft das Video als
+  Mini-Player (Bild-im-Bild) weiter. Wer lieber eine andere App nimmt, schaltet in den Einstellungen
+  „Videos in anderer App abspielen“ ein; Streams gehen dann an
+  [mpv](https://github.com/mpv-android/mpv-android).
+- **Weiterschauen:** Die Position wird alle 5 Sekunden gesichert (andere Apps melden sie erst beim
+  Schließen); Streams und fertige Dateien starten beim nächsten Mal dort. Die letzten 50 gestreamten
+  Videos stehen in der Liste.
 - Abgelaufene Stream-Links werden automatisch neu aufgelöst. Fehler stehen direkt auf der Karte.
 
 ### Tab „Videos“ (nach dem Vorbild von [Hyperbolic](https://github.com/ShiroCookie/hyperbolic))
@@ -118,8 +124,8 @@ per JSON-RPC gesteuert.
   hinzufügen“ mit dem Link, Begleittext wird herausgefiltert). Jeder Download hat einen „Teilen“-Knopf
   für seinen Link.
 - **Grundfarbe** wählbar (10 Vorgaben + Farbtonregler), Standard Grün; Hell-/Dunkelmodus folgt dem System.
-- **Öffnen:** Fertige Downloads und Videos haben einen „Öffnen“-Knopf; Android fragt, mit welcher App
-  (z. B. mpv). Dafür gibt FerroDL genau diese Datei lesend frei (eigener, nicht exportierter
+- **Öffnen:** Fertige Downloads und Videos haben einen „Öffnen“-Knopf. Videos öffnet der eingebaute Player,
+  bei allem anderen fragt Android nach der App. Dafür gibt FerroDL genau diese Datei lesend frei (eigener, nicht exportierter
   Datei-Anbieter, nur vom Nutzer gewählte Dateien, nie interne App-Daten).
   „Ordner“ zeigt den Speicherort im Dateimanager (Ordner-Link des Android-Speichers, sonst
   `resource/folder`; nur im gemeinsamen Speicher, nicht in `Android/data`).
@@ -147,7 +153,8 @@ per JSON-RPC gesteuert.
 | `src/manager.rs` | Worker-Thread: Befehle, Polling, Fallback-Logik, Multilink-Umschalten |
 | `src/multilink.rs` | CONNECT-Proxy, Netzwerk-Erkennung per JNI, Socket-Binding (NDK) |
 | `src/chunked.rs` | Abschnitts-Downloader für YouTube (Sicherheitsregeln oben in der Datei) |
-| `src/stream.rs` | Lokaler Server fürs Streaming an mpv |
+| `src/stream.rs` | Lokaler Server fürs Streaming an den Player |
+| `PlayerActivity.java` | Eingebauter Player (libmpv) mit Mini-Player |
 | `src/video.rs` | Video-Erkennung, SponsorBlock, ffmpeg-Schnitt |
 | `src/manager/jobs.rs` | Video-Jobs: Auflösen, Teil-Downloads, Nachbearbeitung |
 | `src/files.rs` | Dateien im App-Ordner sicher lesen und schreiben (Defektes wird als `.defekt` aufgehoben) |
@@ -211,4 +218,5 @@ Videos am PC: `FERRODL_JAVA_CP=<Klassenpfad mit NewPipeExtractor>` (ruft `VideoE
 ## Lizenz
 
 GPLv3 oder neuer, siehe [LICENSE](LICENSE). FerroDL nutzt NewPipeExtractor (GPLv3),
+[libmpv-android](https://github.com/jarnedemeulemeester/libmpv-android) (GPLv3+),
 aria2 (GPLv2+) und FFmpeg (LGPL/GPL, mit LAME).
