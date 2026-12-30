@@ -228,7 +228,7 @@ impl Manager {
                     if d.is_null() {
                         list.retain(|l| l.key != key);
                     } else {
-                        let new = Later { key, title: text(d, "title").into(), channel: text(d, "channel").into() };
+                        let new = Later { key, title: text(d, "title").into(), channel: text(d, "channel").into(), length: num(d, "duration") as u64 };
                         match list.iter_mut().find(|l| l.key == new.key) {
                             Some(l) => *l = new,
                             None => list.push(new),

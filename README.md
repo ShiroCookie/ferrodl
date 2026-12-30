@@ -57,7 +57,8 @@ per JSON-RPC gesteuert.
   importieren (CSV-Export aus Hyperbolic oder Google Takeout).
 - Kein YouTube-Konto nötig: Neue Videos kommen aus dem öffentlichen RSS-Feed je Kanal (je 15 Videos, ohne
   Shorts und Livestreams), beim Öffnen und alle 30 Minuten, solange die App offen ist. Antwortet
-  der Feed nicht, liest FerroDL die Videos von der Kanalseite (Zeiten dann nur ungefähr). Abos und Merkliste
+  der Feed nicht, liest FerroDL die Videos von der Kanalseite (Zeiten dann nur ungefähr). Die
+  Videodauer kommt ebenfalls von der Kanalseite, geladen nur, wenn ein Kanal neue Videos hat. Abos und Merkliste
   liegen nur auf dem Gerät (`subs.json`), Vorschaubilder kommen von `i.ytimg.com`.
 
 ### Statistik und Sync

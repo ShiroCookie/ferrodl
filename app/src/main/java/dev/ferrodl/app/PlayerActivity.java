@@ -191,14 +191,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        if (mpv == null) return;
+        // ohne Video (Benachrichtigung "Video pausiert"): nur nach vorn holen
+        if (mpv == null || !i.hasExtra(KEY)) return;
         report(true);
         setIntent(i);
         take(i);
-        if (key == null) {
-            finishAndRemoveTask();
-            return;
-        }
         begin();
         if (surfaceReady) load();
     }
@@ -226,6 +223,19 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     protected void onStart() {
         super.onStart();
         started = true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        DownloadService.playerHidden(this, false);
+    }
+
+    @Override
+    protected void onPause() {
+        // schon hier: in onStop erlaubt Android den Start des Dienstes nicht mehr
+        if (mpv != null && !isFinishing() && !isInPictureInPictureMode()) DownloadService.playerHidden(this, true);
+        super.onPause();
     }
 
     @Override
@@ -353,7 +363,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         audio.requestAudioFocus(focus);
     }
 
-    private boolean surfaceReady;
+    private boolean surfaceReady, videoOff;
 
     @Override
     public void surfaceCreated(SurfaceHolder h) {
@@ -361,7 +371,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         surfaceReady = true;
         mpv.attachSurface(h.getSurface());
         mpv.setOptionString("force-window", "yes");
-        mpv.setPropertyString("vo", "gpu");
+        // nur nach surfaceDestroyed noetig; wartet auf mpv und haelt so lange die Oberflaeche an
+        if (videoOff) mpv.setPropertyString("vo", "gpu");
+        videoOff = false;
         if (loadPending) load();
     }
 
@@ -375,6 +387,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         surfaceReady = false;
         if (mpv == null) return;
         mpv.setPropertyString("vo", "null");
+        videoOff = true;
         mpv.setPropertyString("force-window", "no");
         mpv.detachSurface();
     }
@@ -652,6 +665,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     public void onPictureInPictureModeChanged(boolean mini, Configuration c) {
         super.onPictureInPictureModeChanged(mini, c);
         showControls(!mini);
+        if (mini) DownloadService.playerHidden(this, false);
         // weggewischt statt vergroessert
         if (!mini && !started) finishAndRemoveTask();
     }

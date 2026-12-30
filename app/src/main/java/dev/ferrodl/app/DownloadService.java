@@ -26,7 +26,18 @@ public class DownloadService extends Service {
     /** Sicherheitsnetz: ohne Erneuerung aus Rust (jede Minute) endet die Wach-Sperre von selbst. */
     private static final long WAKE_MS = 5 * 60 * 1000;
     private static volatile String text = "";
+    /** nur ein Stream, kein Download */
     private static volatile boolean stream;
+    /** der laufende Stream wurde an eine andere App gegeben */
+    private static volatile boolean external;
+    /** eingebauter Player offen, aber nicht zu sehen (andere App, Bildschirm aus) */
+    private static volatile boolean playerHidden;
+    // letzte Meldung aus Rust
+    private static int active;
+    private static boolean awake;
+    /** Start angefordert, aber noch nicht im Vordergrund: jetzt zu stoppen wuerde die App beenden */
+    private static boolean starting;
+    private static boolean stopWhenStarted;
     private static PowerManager.WakeLock wake;
     private static WifiManager.WifiLock wifi;
 
@@ -89,23 +100,46 @@ public class DownloadService extends Service {
 
     /**
      * Aus Rust: active > 0 startet/aktualisiert den Dienst, 0 beendet ihn; awake = Geraet wach halten.
-     * onlyStream: es laeuft nur ein Stream. Der eingebaute Player ist selbst sichtbar (auch als
-     * Mini-Player) und braucht keinen Dienst; eine andere Player-App holt die Daten aus dem Hintergrund.
+     * onlyStream: es laeuft nur ein Stream.
      */
-    public static void update(Context ctx, int active, boolean onlyStream, String status, boolean awake) {
-        Context app = ctx.getApplicationContext();
-        if (onlyStream && !Player.external(app)) active = 0;
+    public static synchronized void update(Context ctx, int count, boolean onlyStream, String status, boolean stayAwake) {
+        active = count;
         stream = onlyStream;
-        keepAwake(app, active > 0 && awake);
+        text = status;
+        awake = stayAwake;
+        apply(ctx.getApplicationContext());
+    }
+
+    /** Ein Stream geht gleich an den eingebauten Player oder an eine andere App */
+    static synchronized void streamStarts(boolean toOtherApp) {
+        external = toOtherApp;
+        playerHidden = false;
+    }
+
+    /** Aus dem eingebauten Player. Muss sofort wirken: aus dem Hintergrund startet Android keinen Dienst mehr. */
+    static synchronized void playerHidden(Context ctx, boolean hidden) {
+        playerHidden = hidden;
+        if (stream && !external) apply(ctx.getApplicationContext());
+    }
+
+    /**
+     * Der sichtbare eingebaute Player (auch als Mini-Player) braucht keinen Dienst. Verdeckt oder in
+     * einer anderen App holt er die Daten aus dem Hintergrund.
+     */
+    private static void apply(Context app) {
+        boolean on = active > 0 && (!stream || external || playerHidden);
+        keepAwake(app, on && awake);
         Intent i = new Intent(app, DownloadService.class);
-        if (active <= 0) {
-            app.stopService(i);
+        if (!on) {
+            if (!starting) app.stopService(i);
+            stopWhenStarted = starting;
             return;
         }
-        text = status;
+        stopWhenStarted = false;
         try {
             if (Build.VERSION.SDK_INT >= 26) {
                 app.startForegroundService(i);
+                starting = true;
             } else {
                 app.startService(i);
             }
@@ -124,6 +158,10 @@ public class DownloadService extends Service {
         } else {
             startForeground(ID, n);
         }
+        synchronized (DownloadService.class) {
+            starting = false;
+            if (stopWhenStarted) stopSelf();
+        }
         // Nicht automatisch neu starten: ohne die App gibt es nichts zu steuern
         return START_NOT_STICKY;
     }
@@ -141,7 +179,8 @@ public class DownloadService extends Service {
             c.setShowBadge(false);
             nm.createNotificationChannel(c);
         }
-        Intent open = new Intent(this, MainActivity.class);
+        boolean paused = stream && !external;
+        Intent open = new Intent(this, paused ? PlayerActivity.class : MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
@@ -149,8 +188,8 @@ public class DownloadService extends Service {
                 : new Notification.Builder(this);
         // stat_sys_download ist animiert: nur fuer echte Downloads
         return b.setSmallIcon(stream ? R.drawable.player_play : android.R.drawable.stat_sys_download)
-                .setContentTitle(stream ? "Video läuft" : "FerroDL ist aktiv")
-                .setContentText(text)
+                .setContentTitle(paused ? "Video pausiert" : stream ? "Video läuft" : "FerroDL ist aktiv")
+                .setContentText(paused ? "Antippen zum Weiterschauen" : text)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

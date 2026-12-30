@@ -37,6 +37,8 @@ export struct VideoItem {
     error: string,
     // 0..1, negativ = kein Balken
     progress: float,
+    // Dauer ("12:34"), leer = unbekannt
+    length: string,
     is-new: bool,
     seen: bool,
     later: bool,
@@ -582,6 +584,20 @@ component VideoTile inherits Rectangle {
                     color: Theme.on-accent;
                     font-size: 11px;
                     font-weight: 700;
+                }
+            }
+            if item.length != "" : Rectangle {
+                x: parent.width - self.width - 8px;
+                y: parent.height - self.height - 11px;
+                width: length-text.preferred-width + 12px;
+                height: 22px;
+                border-radius: 6px;
+                background: #000000c0;
+                length-text := Text {
+                    text: item.length;
+                    color: white;
+                    font-size: 12px;
+                    font-weight: 600;
                 }
             }
             if item.progress >= 0 : Rectangle {

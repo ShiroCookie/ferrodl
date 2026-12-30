@@ -419,6 +419,11 @@ impl Manager {
         out.into_iter().map(|(_, r)| r).collect()
     }
 
+    /// Dauer eines gestreamten Videos im Original (Sekunden), 0 = unbekannt
+    pub(super) fn watch_length(&self, key: &str) -> u64 {
+        self.watch.items.iter().find(|i| i.key() == key).map_or(0, |i| i.length as u64)
+    }
+
     /// Stand der Wiedergabe auf einer Kachel
     pub(super) fn decorate_watch(&self, r: &mut VideoRow) {
         if let Some(p) = r.key.strip_prefix("file:").and_then(|f| self.watch.files.get(f)) {

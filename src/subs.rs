@@ -1,9 +1,12 @@
 //! Abos (YouTube-Kanaele), Videoliste, "gesehen" und "Spaeter ansehen", nach dem Vorbild von
 //! Hyperbolic. Neue Videos kommen aus dem oeffentlichen RSS-Feed je Kanal (~8 KB, kein Konto).
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 /// So viele Videos werden je Kanal behalten
 const KEEP_PER_CHANNEL: usize = 60;
+/// So viele Videos nennt der Feed; von der Kanalseite nicht mehr, aeltere wuerden als neu gelten
+const FEED_VIDEOS: usize = 15;
 const MAX_FEED: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +35,16 @@ pub struct Video {
     /// seit wann in der Liste; 0 = war beim Abonnieren schon da (nicht "neu")
     pub added: u64,
     pub seen: bool,
+    /// Sekunden, 0 = unbekannt (der Feed nennt keine Dauer)
+    pub length: u64,
+}
+
+/// Ergebnis eines Abrufs
+pub struct Fetched {
+    pub name: String,
+    pub videos: Vec<Video>,
+    /// Video-ID -> Sekunden, auch fuer aeltere Videos
+    pub lengths: HashMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,6 +54,8 @@ pub struct Later {
     pub key: String,
     pub title: String,
     pub channel: String,
+    /// Sekunden, 0 = unbekannt
+    pub length: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -67,7 +82,7 @@ impl Channel {
 
 impl Later {
     pub fn record(&self) -> serde_json::Value {
-        serde_json::json!({ "url": url_of(&self.key), "title": self.title, "channel": self.channel, "duration": 0.0 })
+        serde_json::json!({ "url": url_of(&self.key), "title": self.title, "channel": self.channel, "duration": self.length as f64 })
     }
 }
 
@@ -79,7 +94,7 @@ impl Store {
     }
 
     /// Kanal-ID -> ausgeblendete Woerter (klein geschrieben)
-    pub fn hidden_words(&self) -> std::collections::HashMap<&str, Vec<String>> {
+    pub fn hidden_words(&self) -> HashMap<&str, Vec<String>> {
         let words = |c: &Channel| c.hide_words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
         self.channels.iter().map(|c| (c.id.as_str(), words(c))).filter(|(_, w)| !w.is_empty()).collect()
     }
@@ -126,6 +141,14 @@ impl Store {
             n += (v.channel == channel) as usize;
             v.channel != channel || n <= KEEP_PER_CHANNEL
         });
+    }
+
+    pub fn set_lengths(&mut self, lengths: &HashMap<String, u64>) {
+        for v in &mut self.videos {
+            if let Some(l) = lengths.get(&v.id) {
+                v.length = *l;
+            }
+        }
     }
 
     pub fn is_new(&self, v: &Video) -> bool {
@@ -280,12 +303,25 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 
 /// Kanal-Feed holen: (Kanalname, Videos). Die Playlist "UULF…" enthaelt nur normale Videos,
 /// also keine Shorts, Livestreams oder Videos nur fuer Mitglieder.
-pub fn fetch(channel: &str) -> Result<(String, Vec<Video>), String> {
-    // YouTubes Feed antwortet zeitweise nur mit 503: dann von der Kanalseite
-    fetch_feed(channel).or_else(|e| match crate::video::channel_json("channelVideos", "videos", channel) {
-        Ok(v) => parse_page(&v).filter(|(_, list)| !list.is_empty()).ok_or(e),
-        Err(_) => Err(e),
-    })
+/// `known`: Videos, deren Dauer schon bekannt ist. Nur fuer andere wird auch die (groessere)
+/// Kanalseite geladen.
+pub fn fetch(channel: &str, known: &HashSet<String>) -> Result<Fetched, String> {
+    let page = || parse_page(&crate::video::channel_json("channelVideos", "videos", channel).ok()?).filter(|(_, l)| !l.is_empty());
+    let lengths = |list: &[Video]| list.iter().filter(|v| v.length > 0).map(|v| (v.id.clone(), v.length)).collect();
+    match fetch_feed(channel) {
+        Ok((name, videos)) => {
+            let missing = videos.iter().any(|v| !known.contains(&v.id));
+            let lengths = missing.then(page).flatten().map(|(_, l)| lengths(&l)).unwrap_or_default();
+            Ok(Fetched { name, videos, lengths })
+        }
+        // YouTubes Feed antwortet zeitweise nur mit 503: dann alles von der Kanalseite
+        Err(e) => {
+            let (name, mut videos) = page().ok_or(e)?;
+            let lengths = lengths(&videos);
+            videos.truncate(FEED_VIDEOS);
+            Ok(Fetched { name, videos, lengths })
+        }
+    }
 }
 
 /// Antwort von VideoExtractor.channelVideos, neueste zuerst
@@ -298,6 +334,7 @@ fn parse_page(v: &serde_json::Value) -> Option<(String, Vec<Video>)> {
             // oft ist nur der Tag bekannt: Sekunden halten die Reihenfolge
             published: e["published"].as_u64()? + (list.len() - i) as u64,
             about: true,
+            length: e["length"].as_u64().unwrap_or(0),
             ..Default::default()
         })
     });
@@ -491,7 +528,7 @@ mod tests {
     fn channel_page_as_fallback() {
         let url = |id: &str| format!("https://www.youtube.com/watch?v={id}");
         let page = |t: u64| serde_json::json!({ "name": "Kanal", "videos": [
-            { "url": url("bbbbbbbbbbb"), "title": "B", "published": t }, { "url": url("aaaaaaaaaaa"), "title": "A", "published": t },
+            { "url": url("bbbbbbbbbbb"), "title": "B", "published": t, "length": 754 }, { "url": url("aaaaaaaaaaa"), "title": "A", "published": t, "length": -1 },
             { "url": "https://example.com", "title": "x", "published": t }, { "title": 5 }] });
         let ids = |s: &Store| s.videos.iter().map(|v| (v.id.as_bytes()[0] as char, v.published)).collect::<Vec<_>>();
         let (name, list) = parse_page(&page(5000)).unwrap();
@@ -505,6 +542,10 @@ mod tests {
         s.merge(UC, vec![Video { id: "aaaaaaaaaaa".into(), published: 4000, ..Default::default() }], 9000);
         s.merge(UC, parse_page(&page(3000)).unwrap().1, 9000);
         assert_eq!(ids(&s), [('a', 4000), ('b', 3004)]);
+        // der Feed kennt keine Dauer und darf eine bekannte nicht loeschen
+        s.set_lengths(&HashMap::from([("aaaaaaaaaaa".into(), 61)]));
+        s.merge(UC, vec![Video { id: "aaaaaaaaaaa".into(), published: 4000, ..Default::default() }], 9000);
+        assert_eq!(s.videos.iter().map(|v| v.length).collect::<Vec<_>>(), [61, 754]);
         assert!(parse_page(&serde_json::json!({ "error": "weg" })).is_none());
     }
 }

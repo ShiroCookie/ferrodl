@@ -262,6 +262,7 @@ public class MainActivity extends NativeActivity {
         final MainActivity a = current;
         if (a == null || !visible) return "Bereit, aber FerroDL war nicht im Vordergrund. Bitte noch einmal auf „Abspielen“ tippen.";
         if (!Player.external(a)) {
+            DownloadService.streamStarts(false);
             a.runOnUiThread(() -> Player.internal(a, url, title, position));
             return null;
         }
@@ -274,6 +275,7 @@ public class MainActivity extends NativeActivity {
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             return "Die App mpv fehlt (mpv-android, z. B. aus F-Droid). Oder schalte in den Einstellungen „Videos in anderer App abspielen“ aus.";
         }
+        DownloadService.streamStarts(true);
         a.runOnUiThread(new Runnable() {
             @Override
             public void run() {

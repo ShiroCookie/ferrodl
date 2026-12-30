@@ -5,7 +5,7 @@ use super::watch::clock;
 use super::{AddOpts, Cmd, Manager};
 use crate::subs::{self, Later, Store, Video};
 use crate::video::Channel;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -39,8 +39,8 @@ pub enum VideoCmd {
     /// Suchwort, Treffer
     Found(String, Result<Vec<Channel>, String>),
     Resolved(Result<String, String>),
-    Fetched(String, Result<(String, Vec<Video>), String>),
-    LaterTitle(String, String, String),
+    Fetched(String, Result<subs::Fetched, String>),
+    LaterInfo(String, crate::video::VideoInfo),
 }
 
 /// Eine Kachel; `header` gesetzt = Ueberschrift
@@ -55,6 +55,8 @@ pub struct VideoRow {
     pub error: String,
     /// 0..1, negativ = kein Balken
     pub progress: f32,
+    /// Dauer ("12:34"), leer = unbekannt
+    pub length: String,
     pub is_new: bool,
     pub seen: bool,
     pub later: bool,
@@ -113,6 +115,10 @@ pub(super) struct Videos {
     sent: VideosView,
 }
 
+fn length_text(secs: u64) -> String {
+    if secs > 0 { clock(secs * 1000) } else { String::new() }
+}
+
 type Jobs<'a> = HashMap<String, &'a VideoJob>;
 
 fn header(t: &str) -> VideoRow {
@@ -143,14 +149,16 @@ impl Manager {
         if due && !self.background && self.net.available && self.videos.pending == 0 {
             self.refresh_subs(None);
         }
-        let ids = std::mem::take(&mut self.videos.queue);
+        let store = &self.videos.store;
+        let known = |id: &str| store.videos.iter().filter(|v| v.channel == id && v.length > 0).map(|v| v.id.clone()).collect::<HashSet<_>>();
+        let ids: Vec<_> = std::mem::take(&mut self.videos.queue).into_iter().map(|id| (known(&id), id)).collect();
         let threads = REFRESH_THREADS.min(ids.len());
         let queue = Arc::new(Mutex::new(ids));
         for _ in 0..threads {
             let (queue, tx) = (queue.clone(), self.tx.clone());
             std::thread::spawn(move || loop {
-                let Some(id) = queue.lock().unwrap().pop() else { return };
-                let r = subs::fetch(&id);
+                let Some((known, id)) = queue.lock().unwrap().pop() else { return };
+                let r = subs::fetch(&id, &known);
                 if tx.send(Cmd::Videos(VideoCmd::Fetched(id, r))).is_err() {
                     return;
                 }
@@ -311,14 +319,15 @@ impl Manager {
                 // inzwischen abbestellt?
                 if let Some(c) = v.store.channels.iter_mut().find(|c| c.id == id) {
                     match r {
-                        Ok((name, list)) => {
+                        Ok(subs::Fetched { name, videos, lengths }) => {
                             c.error.clear();
                             if !name.is_empty() {
                                 // nur eintragen, solange der Name noch fehlte
                                 named = c.name == c.id;
                                 c.name = name;
                             }
-                            v.store.merge(&id, list, now_secs());
+                            v.store.merge(&id, videos, now_secs());
+                            v.store.set_lengths(&lengths);
                             // auf einem anderen Geraet schon gesehen?
                             for i in v.store.videos.iter_mut().filter(|i| i.channel == id && !i.seen) {
                                 i.seen = self.sync.store.is_watched(&i.id);
@@ -381,26 +390,26 @@ impl Manager {
                     self.record("later", &subs::url_of(&key), serde_json::Value::Null);
                 } else {
                     let s = &self.videos.store;
-                    let known = s.videos.iter().find(|v| v.id == key).map(|v| (v.title.clone(), s.channel_name(&v.channel).to_string()));
-                    let known = known.or_else(|| self.watch_title(&key).map(|t| (t, String::new())));
+                    let known = s.videos.iter().find(|v| v.id == key).map(|v| (v.title.clone(), s.channel_name(&v.channel).to_string(), v.length));
+                    let known = known.or_else(|| self.watch_title(&key).map(|t| (t, String::new(), self.watch_length(&key))));
                     if known.is_none() {
                         let (tx, k, q) = (self.tx.clone(), key.clone(), self.settings.video.quality);
                         std::thread::spawn(move || {
                             if let Ok(i) = crate::video::extract(&subs::url_of(&k), q) {
-                                let _ = tx.send(Cmd::Videos(VideoCmd::LaterTitle(k, i.title, i.uploader)));
+                                let _ = tx.send(Cmd::Videos(VideoCmd::LaterInfo(k, i)));
                             }
                         });
                     }
-                    let (title, channel) = known.unwrap_or_default();
-                    let l = Later { key, title, channel };
+                    let (title, channel, length) = known.unwrap_or_default();
+                    let l = Later { key, title, channel, length };
                     self.record("later", &subs::url_of(&l.key), l.record());
                     self.videos.store.later.push(l);
                 }
                 self.save_subs();
             }
-            VideoCmd::LaterTitle(key, title, channel) => {
+            VideoCmd::LaterInfo(key, i) => {
                 if let Some(l) = self.videos.store.later.iter_mut().find(|l| l.key == key) {
-                    (l.title, l.channel) = (title, channel);
+                    (l.title, l.channel, l.length) = (i.title, i.uploader, i.duration as u64);
                     let data = l.record();
                     self.record("later", &subs::url_of(&key), data);
                     self.save_subs();
@@ -492,6 +501,9 @@ impl Manager {
             }
         }
         self.decorate_watch(&mut r);
+        if r.length.is_empty() {
+            r.length = length_text(self.watch_length(&r.key));
+        }
         r
     }
 
@@ -500,6 +512,7 @@ impl Manager {
             key: v.id.clone(),
             title: v.title.clone(),
             sub: format!("{} · {}", self.videos.store.channel_name(&v.channel), subs::relative(v.published, now)),
+            length: length_text(v.length),
             is_new: self.videos.store.is_new(v),
             seen: v.seen,
             from_sub: true,
@@ -537,6 +550,7 @@ impl Manager {
                     key: l.key.clone(),
                     title: if l.title.is_empty() { subs::url_of(&l.key) } else { l.title.clone() },
                     sub: l.channel.clone(),
+                    length: length_text(l.length),
                     ..Default::default()
                 }),
             }));

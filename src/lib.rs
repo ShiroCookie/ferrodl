@@ -167,6 +167,7 @@ fn to_video(r: manager::videos::VideoRow) -> VideoItem {
         note: r.note.into(),
         error: r.error.into(),
         progress: r.progress,
+        length: r.length.into(),
         is_new: r.is_new,
         seen: r.seen,
         later: r.later,
