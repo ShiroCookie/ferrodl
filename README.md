@@ -188,6 +188,10 @@ Für gleichbleibende Signatur (Updates per Obtainium ohne Neuinstallation) müss
 Wenn ja, hebt er sie und die Patch-Version an, baut und signiert und veröffentlicht ein Release.
 Schlägt der Build fehl, gibt es kein Release, und der Lauf wird rot angezeigt.
 
+`.github/workflows/update-deps.yml` hebt monatlich die übrigen Abhängigkeiten an (`scripts/update-deps.sh`:
+Rust-Pakete, ZXing, libmpv, FFmpeg), testet und baut sie auf dem Zweig `abhaengigkeiten` und meldet das Ergebnis
+als Issue. Veröffentlicht wird erst, wenn der Zweig nach `main` übernommen wird. Neue Bauwerkzeuge werden nur gemeldet.
+
 ### Lokal (Gradle + cargo-ndk)
 Voraussetzungen: Android SDK (platform 35, NDK 27.3.13750724), Java 17, Rust.
 ```sh

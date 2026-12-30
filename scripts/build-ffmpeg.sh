@@ -4,11 +4,12 @@
 # aus dem nativeLibraryDir aus, daher der .so-Name; es ist ein normales Programm).
 #
 # Enthalten: Ein-/Auslesen von mp4/m4a/webm/mkv/ogg/mp3, concat (Schneiden ohne
-# Neu-Kodieren), Kapitel; mit WITH_LAME=1 zusaetzlich MP3-Kodierung (libmp3lame).
+# Neu-Kodieren), Kapitel; der VP9-Decoder ist noetig, damit VP9 in MP4 einen gueltigen Kopf
+# bekommt (Farbformat); mit WITH_LAME=1 zusaetzlich MP3-Kodierung (libmp3lame).
 #
 # Braucht: ANDROID_NDK_ROOT (oder ANDROID_NDK_HOME), make, curl, nasm nicht noetig.
 set -euo pipefail
-FFMPEG_VER="${FFMPEG_VERSION:-7.1.2}"
+FFMPEG_VER="${FFMPEG_VERSION:-7.1.6}"
 LAME_VER="3.100"
 API=26
 NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:?ANDROID_NDK_ROOT fehlt}}"
@@ -57,7 +58,7 @@ cd "ffmpeg-$FFMPEG_VER"
   --enable-muxer=matroska,mp4,ipod,mov,webm,ogg,opus,mp3,flac,ffmetadata \
   --enable-parser=h264,hevc,vp8,vp9,av1,opus,aac,mpegaudio,vorbis,flac \
   --enable-bsfs \
-  --enable-decoder=opus,aac,vorbis,mp3,flac \
+  --enable-decoder=vp9,opus,aac,vorbis,mp3,flac \
   --enable-filter=aresample,aformat,anull,null,copy,acopy \
   --extra-ldflags="-Wl,-z,max-page-size=16384" \
   "${EXTRA_FLAGS[@]}" >/dev/null

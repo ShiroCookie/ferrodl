@@ -7,16 +7,20 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-  # Vom NewPipe-Updater: Abhaengigkeit + Version anheben, bauen, erst nach
-  # erfolgreichem Build committen und veroeffentlichen.
+  # Vom NewPipe-Updater (newpipe_version, app_version): Abhaengigkeit + Version anheben, bauen,
+  # erst nach erfolgreichem Build committen und veroeffentlichen.
+  # Von der Abhaengigkeits-Pruefung (branch): nur diesen Zweig bauen.
   workflow_call:
     inputs:
       newpipe_version:
         type: string
-        required: true
+        default: ""
       app_version:
         type: string
-        required: true
+        default: ""
+      branch:
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -33,8 +37,9 @@ jobs:
       - name: Checkout
         env:
           TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          REF="${GITHUB_REF_NAME}"
+          REF="${BRANCH:-$GITHUB_REF_NAME}"
           [ -n "$NEWPIPE" ] && REF=main
           git clone --depth 1 --branch "$REF" \
             "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
@@ -148,6 +153,10 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$BT/apksigner" verify --print-certs "$APK" | grep -i "SHA-256"
+          if "$BT/aapt2" dump badging "$APK" | grep -qE "application-debuggable|testOnly" \
+            || "$BT/apksigner" verify --print-certs "$APK" | grep -q "CN=Android Debug"; then
+            echo "::error::Das ist eine Debug-APK"; exit 1
+          fi
           unzip -l "$APK" | grep -E "lib/arm64-v8a/lib(ferrodl|aria2c|ffmpeg)\.so"
           [ "$(unzip -l "$APK" | grep -cE 'lib(ferrodl|aria2c|ffmpeg)\.so')" = 3 ] \
             || { echo "::error::Native Bibliothek fehlt in der APK"; exit 1; }

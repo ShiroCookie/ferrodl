@@ -1,0 +1,115 @@
+name: Abhaengigkeiten pruefen
+
+# Monatlich: Abhaengigkeiten anheben (scripts/update-deps.sh), auf dem Zweig "abhaengigkeiten"
+# ablegen, testen und bauen, das Ergebnis als Issue melden. Veroeffentlicht nichts: das passiert
+# erst, wenn jemand den Zweig nach main uebernimmt (er bringt die naechste Versionsnummer mit).
+
+on:
+  schedule:
+    - cron: "41 5 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: update-deps
+  cancel-in-progress: false
+
+env:
+  BRANCH: abhaengigkeiten
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.u.outputs.changed }}
+      report: ${{ steps.u.outputs.report }}
+    steps:
+      # actions/checkout kann (noch) keine SHA-256-Repos: selbst klonen
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 --branch main \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Anheben
+        id: u
+        run: |
+          set -euo pipefail
+          ./scripts/update-deps.sh > "$RUNNER_TEMP/report.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/report.md"
+          {
+            echo "report<<ENDE_BERICHT"
+            cat "$RUNNER_TEMP/report.md"
+            echo "ENDE_BERICHT"
+          } >> "$GITHUB_OUTPUT"
+          if git diff --quiet; then echo "Nichts anzuheben."; exit 0; fi
+          VER=$(sed -n '0,/^version = "\(.*\)"/s//\1/p' Cargo.toml)
+          IFS=. read -r MA MI PA <<< "$VER"
+          NEXT="$MA.$MI.$((PA + 1))"
+          sed -i "0,/^version = \".*\"/s//version = \"$NEXT\"/" Cargo.toml
+          cargo update -q -p ferrodl
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "$BRANCH"
+          git commit -qam "Abhängigkeiten angehoben, Version $NEXT"
+          git push --force origin "$BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" \
+            "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -qy libfontconfig-dev ffmpeg
+      - run: cargo test --lib
+
+  build:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    uses: ./.github/workflows/android.yml
+    with:
+      branch: abhaengigkeiten
+    secrets: inherit
+
+  report:
+    needs: [update, test, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Als Issue melden
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT: ${{ needs.update.outputs.report }}
+          UPDATE: ${{ needs.update.result }}
+          CHANGED: ${{ needs.update.outputs.changed }}
+          RESULT: ${{ needs.test.result }}/${{ needs.build.result }}
+        run: |
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          TITLE="Abhängigkeiten prüfen"
+          if [ "$UPDATE" != success ]; then
+            TEXT="Die Prüfung selbst ist fehlgeschlagen: $RUN"
+          elif [ -z "$REPORT" ]; then
+            echo "Alles aktuell."; exit 0
+          elif [ "$CHANGED" != true ]; then
+            TEXT="$REPORT"
+          elif [ "$RESULT" = success/success ]; then
+            TEXT="$REPORT"$'\n\n'"Tests und Bau laufen durch, Test-APK: $RUN"$'\n\n'"Übernehmen (veröffentlicht die neue Version): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+          else
+            TEXT="$REPORT"$'\n\n'"**Tests oder Bau sind fehlgeschlagen**, nicht übernehmen: $RUN"
+          fi
+          NR=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -n "$NR" ]; then gh issue comment "$NR" --body "$TEXT"
+          else gh issue create --title "$TITLE" --body "$TEXT"; fi
