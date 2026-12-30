@@ -26,6 +26,7 @@ public class DownloadService extends Service {
     /** Sicherheitsnetz: ohne Erneuerung aus Rust (jede Minute) endet die Wach-Sperre von selbst. */
     private static final long WAKE_MS = 5 * 60 * 1000;
     private static volatile String text = "";
+    private static volatile boolean stream;
     private static PowerManager.WakeLock wake;
     private static WifiManager.WifiLock wifi;
 
@@ -86,9 +87,15 @@ public class DownloadService extends Service {
                 .build());
     }
 
-    /** Aus Rust: active > 0 startet/aktualisiert den Dienst, 0 beendet ihn; awake = Geraet wach halten. */
-    public static void update(Context ctx, int active, String status, boolean awake) {
+    /**
+     * Aus Rust: active > 0 startet/aktualisiert den Dienst, 0 beendet ihn; awake = Geraet wach halten.
+     * onlyStream: es laeuft nur ein Stream. Der eingebaute Player ist selbst sichtbar (auch als
+     * Mini-Player) und braucht keinen Dienst; eine andere Player-App holt die Daten aus dem Hintergrund.
+     */
+    public static void update(Context ctx, int active, boolean onlyStream, String status, boolean awake) {
         Context app = ctx.getApplicationContext();
+        if (onlyStream && !Player.external(app)) active = 0;
+        stream = onlyStream;
         keepAwake(app, active > 0 && awake);
         Intent i = new Intent(app, DownloadService.class);
         if (active <= 0) {
@@ -140,8 +147,9 @@ public class DownloadService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
-        return b.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("FerroDL ist aktiv")
+        // stat_sys_download ist animiert: nur fuer echte Downloads
+        return b.setSmallIcon(stream ? R.drawable.player_play : android.R.drawable.stat_sys_download)
+                .setContentTitle(stream ? "Video läuft" : "FerroDL ist aktiv")
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setOngoing(true)

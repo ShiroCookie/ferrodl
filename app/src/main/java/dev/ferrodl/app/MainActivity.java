@@ -293,9 +293,9 @@ public class MainActivity extends NativeActivity {
     }
 
     /** Aus Rust: Hintergrund-Dienst je nach Anzahl laufender Downloads starten/stoppen. */
-    public static void updateService(int active, String status, boolean awake) {
+    public static void updateService(int active, boolean onlyStream, String status, boolean awake) {
         Context c = appContext;
-        if (c != null) DownloadService.update(c, active, status, awake);
+        if (c != null) DownloadService.update(c, active, onlyStream, status, awake);
     }
 
     /** Aus Rust: Download fertig oder endgueltig fehlgeschlagen. */

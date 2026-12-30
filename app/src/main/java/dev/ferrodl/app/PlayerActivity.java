@@ -14,8 +14,12 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
+import android.graphics.drawable.LayerDrawable;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -26,6 +30,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.format.DateFormat;
 import android.util.Base64;
 import android.util.Rational;
 import android.view.GestureDetector;
@@ -49,6 +54,7 @@ import java.io.FileOutputStream;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -83,13 +89,15 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private int startAt;
     /** Millisekunden; pos < 0: noch nichts abgespielt */
     private long pos = -1, duration;
+    /** angezeigte Stelle (beim Ziehen und Wischen nicht `pos`) */
+    private long shown;
     private boolean loadPending, reported, failed, paused, started, holding, dragging, pausedByFocus;
     private double aspect;
     private float speed = 1f;
 
     private FrameLayout controls;
     private LinearLayout middle, bottom;
-    private TextView titleView, time, total, speedButton, message;
+    private TextView titleView, time, total, rest, speedButton, message;
     private ImageButton play;
     private SeekBar bar;
     private LinearLayout speeds;
@@ -118,6 +126,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         @Override
         public void run() {
             if (!paused) report(false);
+            else showPosition(shown); // das Ende rueckt in der Pause nach hinten
             ui.postDelayed(this, SAVE_EVERY);
         }
     };
@@ -206,6 +215,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         note(null);
         busy.setVisibility(View.VISIBLE);
         bar.setMax(Math.max(1, startAt));
+        bar.setSecondaryProgress(0);
         total.setText("");
         showPosition(startAt);
         setPaused(false);
@@ -308,6 +318,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         m.addObserver(this);
         m.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
+        m.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("video-params/aspect", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG);
         return m;
@@ -384,6 +395,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
                     duration = (long) (value * 1000);
                     bar.setMax((int) Math.max(1, duration));
                     total.setText(clock(duration));
+                    showPosition(shown);
+                    break;
+                case "demuxer-cache-time": // bis hierhin vorgeladen
+                    bar.setSecondaryProgress((int) (value * 1000));
                     break;
                 case "video-params/aspect":
                     aspect = value;
@@ -660,8 +675,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     }
 
     private void showPosition(long ms) {
+        shown = ms;
+        if (controls.getVisibility() != View.VISIBLE) return;
         time.setText(clock(ms));
         bar.setProgress((int) ms);
+        showRest(ms);
+    }
+
+    /** Restzeit und Uhrzeit des Endes beim eingestellten Tempo */
+    private void showRest(long ms) {
+        if (duration <= 0) {
+            rest.setText("");
+            return;
+        }
+        long left = (long) (Math.max(0, duration - ms) / speed);
+        rest.setText("noch " + clock(left) + " · Ende "
+                + DateFormat.getTimeFormat(this).format(new Date(System.currentTimeMillis() + left)));
     }
 
     private void showControls(boolean on) {
@@ -669,6 +698,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         boolean mini = isInPictureInPictureMode();
         controls.setVisibility(on && !mini ? View.VISIBLE : View.GONE);
         if (!on || mini) speeds.setVisibility(View.GONE);
+        if (!dragging) showPosition(shown);
         if (on && !paused && !dragging && !failed) ui.postDelayed(hide, HIDE_AFTER);
     }
 
@@ -717,8 +747,25 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         return t;
     }
 
+    /** Duenne Linie: ganz, vorgeladen, abgespielt */
+    private LayerDrawable barTrack() {
+        LayerDrawable d = new LayerDrawable(new Drawable[] {
+            new ColorDrawable(0x40FFFFFF),
+            new ClipDrawable(new ColorDrawable(0x99FFFFFF), Gravity.START, ClipDrawable.HORIZONTAL),
+            new ClipDrawable(new ColorDrawable(Color.WHITE), Gravity.START, ClipDrawable.HORIZONTAL),
+        });
+        int[] ids = {android.R.id.background, android.R.id.secondaryProgress, android.R.id.progress};
+        for (int i = 0; i < ids.length; i++) {
+            d.setId(i, ids[i]);
+            d.setLayerHeight(i, dp(3));
+            d.setLayerGravity(i, Gravity.CENTER_VERTICAL);
+        }
+        return d;
+    }
+
     private void showSpeed() {
         speedButton.setText("Tempo " + speedText(speed));
+        showRest(shown);
         speeds.removeAllViews();
         for (float s : SPEEDS) {
             TextView c = chip(speedText(s), s == speed);
@@ -810,11 +857,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         time = text(14);
         total = text(14);
         bar = new SeekBar(this);
-        bar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        bar.setProgressDrawable(barTrack());
         bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                if (user) time.setText(clock(p));
+                if (user) showPosition(p);
             }
             @Override public void onStartTrackingTouch(SeekBar s) {
                 dragging = true;
@@ -837,7 +884,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             showControls(true);
         });
         tools.addView(speedButton);
-        tools.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        rest = text(14);
+        rest.setGravity(Gravity.CENTER);
+        tools.addView(rest, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         tools.addView(button(R.drawable.player_rotate, "Drehen", 44, () -> setRequestedOrientation(
                 getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
                         ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)));

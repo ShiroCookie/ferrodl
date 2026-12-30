@@ -212,6 +212,8 @@ pub struct Manager {
     /// laufende + wartende (nicht pausierte) Downloads beim letzten Abruf
     running: usize,
     service_text: String,
+    /// es laeuft nur eine Wiedergabe, kein Download
+    only_stream: bool,
     meta: HashMap<String, Meta>,
     /// fehlgeschlagene Downloads, die automatisch fortgesetzt werden: gid -> faellig ab
     retry: HashMap<String, Instant>,
@@ -261,6 +263,7 @@ impl Manager {
             notified: None,
             running: 0,
             service_text: String::new(),
+            only_stream: false,
             meta: HashMap::new(),
             retry: HashMap::new(),
             net: NetState { available: true, wifi: true },
@@ -834,7 +837,7 @@ impl Manager {
             return;
         }
         #[cfg(target_os = "android")]
-        crate::android_share::update_service(running, &text, awake);
+        crate::android_share::update_service(running, !stop && self.only_stream, &text, awake);
         self.service_state = Some((running, text, awake, Instant::now()));
     }
 
@@ -1031,10 +1034,10 @@ impl Manager {
             + self.retry.len()
             // eigener Abschnitts-Downloader (YouTube)
             + fast_running;
-        let only_stream = streaming && self.running == 0;
+        self.only_stream = streaming && self.running == 0;
         // mpv holt die Daten ueber FerroDL: solange im Hintergrund weiterlaufen
         self.running += streaming as usize;
-        self.service_text = if only_stream { "Video wird an den Player übertragen".into() } else { global.clone() };
+        self.service_text = if self.only_stream { "Video wird an den Player übertragen".into() } else { global.clone() };
         self.report_service(false);
         let multilink = self.multilink_status();
         self.videos_tick();

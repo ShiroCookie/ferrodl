@@ -951,6 +951,8 @@ export component AppWindow inherits Window {
     in property <string> sync-server;
     in property <string> sync-status;
     in property <bool> sync-error;
+    in property <bool> sync-stale;
+    in property <bool> sync-running;
     in-out property <string> sync-address;
     in-out property <string> sync-key;
     changed sync-server => {
@@ -2081,6 +2083,31 @@ export component AppWindow inherits Window {
             Header {
                 title: "Statistik";
                 subtitle: root.sync-server == "" ? "Dieses Gerät" : "Alle Geräte";
+            }
+            if root.sync-stale : HorizontalLayout {
+                padding: 12px;
+                padding-bottom: 0px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: root.sync-status;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        color: root.sync-error && !root.sync-running ? Theme.danger : Palette.foreground;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        compact: true;
+                        kind: "tonal";
+                        text: "Jetzt abgleichen";
+                        enabled: !root.sync-running;
+                        clicked => { root.sync-now(); }
+                    }
+                }
             }
             if root.stats-saved == "" : Rectangle {
                 vertical-stretch: 1;

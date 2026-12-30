@@ -366,6 +366,8 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
                         ui.set_sync_server(snap.sync.server.into());
                         ui.set_sync_status(snap.sync.status.into());
                         ui.set_sync_error(snap.sync.error);
+                        ui.set_sync_stale(snap.sync.stale);
+                        ui.set_sync_running(snap.sync.running);
                         update_rows(ui.get_downloads(), snap.rows.into_iter().map(to_item).collect());
                         refresh_selection(&ui);
                     });

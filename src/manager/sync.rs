@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const SETTLE: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_secs(180);
 const RETRY: Duration = Duration::from_secs(60);
+/// So lange nach dem letzten Abgleich bietet die Statistik "Jetzt abgleichen" an (Sekunden)
+const STALE: u64 = 600;
 
 pub enum SyncCmd {
     /// Adresse (oder Kopplungstext), Schluessel
@@ -29,6 +31,9 @@ pub struct SyncView {
     pub server: String,
     pub status: String,
     pub error: bool,
+    /// lange nicht abgeglichen oder fehlgeschlagen
+    pub stale: bool,
+    pub running: bool,
 }
 
 #[derive(Default)]
@@ -291,14 +296,20 @@ impl Manager {
         if s.store.url.is_empty() {
             return SyncView::default();
         }
-        let status = if !s.error.is_empty() {
+        let now = now_secs();
+        let error = !s.error.is_empty();
+        let stale = error || s.store.last > 0 && now.saturating_sub(s.store.last) >= STALE;
+        let status = if stale && s.running {
+            "Wird abgeglichen…".into()
+        } else if error {
             s.error.clone()
         } else if s.store.last == 0 {
             "Wird verbunden…".into()
         } else {
-            format!("Zuletzt abgeglichen {}", subs::relative(s.store.last, now_secs()))
+            let offline = if self.net.available { "" } else { "Kein Netz · " };
+            format!("{offline}Zuletzt abgeglichen {}", subs::relative(s.store.last, now))
         };
-        SyncView { server: s.store.url.clone(), status, error: !s.error.is_empty() }
+        SyncView { server: s.store.url.clone(), status, error, stale, running: s.running }
     }
 
     /// Statistik, nur wenn sie sich geaendert hat

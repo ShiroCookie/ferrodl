@@ -205,15 +205,16 @@ pub fn open_folder(path: &str) -> Result<(), String> {
 }
 
 /// Hintergrund-Dienst: `active` > 0 haelt die App mit Benachrichtigung am Leben, 0 beendet ihn.
+/// `only_stream`: nichts laedt, es wird nur ein Video gestreamt.
 /// `awake`: Geraet und WLAN wach halten, weil gerade etwas laedt.
-pub fn update_service(active: usize, status: &str, awake: bool) {
+pub fn update_service(active: usize, only_stream: bool, status: &str, awake: bool) {
     let ok = call_static(|env, class| {
         let s = env.new_string(status)?;
         env.call_static_method(
             class,
             "updateService",
-            "(ILjava/lang/String;Z)V",
-            &[JValue::Int(active as i32), JValue::Object(&s), JValue::Bool(awake as u8)],
+            "(IZLjava/lang/String;Z)V",
+            &[JValue::Int(active as i32), JValue::Bool(only_stream as u8), JValue::Object(&s), JValue::Bool(awake as u8)],
         )?;
         Ok(())
     });
