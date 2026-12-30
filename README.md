@@ -193,13 +193,13 @@ Rust-Pakete, ZXing, libmpv, FFmpeg), testet und baut sie auf dem Zweig `abhaengi
 als Issue. Veröffentlicht wird erst, wenn der Zweig nach `main` übernommen wird. Neue Bauwerkzeuge werden nur gemeldet.
 
 ### Lokal (Gradle + cargo-ndk)
-Voraussetzungen: Android SDK (platform 35, NDK 27.3.13750724), Java 17, Rust.
+Voraussetzungen: Android SDK (platform 37.0, NDK 30.0.16248370), Java 17, Rust.
 ```sh
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
 echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 ./scripts/fetch-aria2.sh                        # aria2c 1.37.0 (offizielles Android-Build)
-ANDROID_NDK_ROOT=$HOME/Android/Sdk/ndk/27.3.13750724 WITH_LAME=1 ./scripts/build-ffmpeg.sh
+ANDROID_NDK_ROOT=$HOME/Android/Sdk/ndk/30.0.16248370 WITH_LAME=1 ./scripts/build-ffmpeg.sh
 ./gradlew installDebug                          # aufs per USB verbundene Handy
 ./gradlew assembleRelease                       # app/build/outputs/apk/release/
 ```

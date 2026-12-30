@@ -29,7 +29,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      NDK_VERSION: "27.3.13750724"
+      NDK_VERSION: "30.0.16248370"
       NEWPIPE: ${{ inputs.newpipe_version }}
       APP_VERSION: ${{ inputs.app_version }}
     steps:
@@ -67,7 +67,7 @@ jobs:
           sed -i "0,/^version = \".*\"/s//version = \"${APP_VERSION}\"/" Cargo.toml
           git diff --stat
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -81,7 +81,7 @@ jobs:
       # Sonst laedt jeder Build alles neu, und Maven Central lehnt das manchmal ab (HTTP 429).
       # Nach einem NewPipe-Update passt der Schluessel nicht mehr: dann hilft der letzte Stand.
       - name: Gradle-Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -92,7 +92,7 @@ jobs:
       - name: Werkzeuge (cargo-ndk, NDK)
         run: |
           cargo install cargo-ndk --version 4.1.2 --locked
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" "platforms;android-35" >/dev/null
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" "platforms;android-37.0" >/dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: aria2c (Android arm64) holen
@@ -100,7 +100,7 @@ jobs:
 
       - name: ffmpeg-Cache
         id: ffcache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: android-libs/arm64-v8a/libffmpeg.so
           key: ffmpeg-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
@@ -166,7 +166,7 @@ jobs:
           cp "$APK" "FerroDL-${NAME}.apk"
           ls -la FerroDL-*.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FerroDL-apk
           path: FerroDL-*.apk

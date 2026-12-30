@@ -23,8 +23,8 @@ val abi = (findProperty("abi") ?: "arm64-v8a").toString()
 
 android {
     namespace = "dev.ferrodl.app"
-    compileSdk = 35
-    ndkVersion = "27.3.13750724"
+    compileSdk = 37
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "dev.ferrodl.app"
@@ -69,9 +69,9 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
 
-    sourceSets["main"].jniLibs.srcDirs(
-        rootProject.file("android-libs"),            // libaria2c.so, libffmpeg.so (scripts/)
-        layout.buildDirectory.dir("rustJniLibs").get(), // libferrodl.so (cargo ndk)
+    sourceSets["main"].jniLibs.directories += listOf(
+        rootProject.file("android-libs").path,                        // libaria2c.so, libffmpeg.so (scripts/)
+        layout.buildDirectory.dir("rustJniLibs").get().asFile.path,   // libferrodl.so (cargo ndk)
     )
 }
 
@@ -85,14 +85,16 @@ dependencies {
 }
 
 // Rust-Teil (libferrodl.so) mit cargo-ndk bauen; -PskipCargo ueberspringt das
-val cargoBuild by tasks.registering(Exec::class) {
+val cargoBuild = tasks.register<Exec>("cargoBuild") {
     onlyIf { !project.hasProperty("skipCargo") }
     workingDir = rootDir
+    val sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath
+    val ndk = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath
+    environment("ANDROID_HOME", sdk)
     // cargo-ndk setzt ANDROID_PLATFORM=26, slint sucht damit die android.jar falsch: explizit angeben
-    environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
-    environment("ANDROID_JAR", "${android.sdkDirectory.absolutePath}/platforms/android-35/android.jar")
-    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-    environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+    environment("ANDROID_JAR", "$sdk/platforms/android-37.0/android.jar")
+    environment("ANDROID_NDK_HOME", ndk)
+    environment("ANDROID_NDK_ROOT", ndk)
     commandLine(
         "cargo", "ndk", "-t", abi, "--platform", "26",
         "-o", layout.buildDirectory.dir("rustJniLibs").get().asFile.absolutePath,
@@ -100,7 +102,3 @@ val cargoBuild by tasks.registering(Exec::class) {
     )
 }
 tasks.named("preBuild") { dependsOn(cargoBuild) }
-
-// libmpv verlangt compileSdk 37, nur weil es damit gebaut wurde. Es benutzt bloss Context und
-// Surface und bringt keine Ressourcen mit; die Android-Buildwerkzeuge hier koennen hoechstens 36.
-tasks.matching { it.name.endsWith("AarMetadata") && it.name.startsWith("check") }.configureEach { enabled = false }

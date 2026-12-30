@@ -22,11 +22,9 @@
         <package android:name="is.xyz.mpv" />
     </queries>
 
-    <!-- extractNativeLibs: aria2c/ffmpeg muessen als Dateien vorliegen, sonst nicht ausfuehrbar -->
     <application
         android:label="FerroDL"
         android:icon="@mipmap/ic_launcher"
-        android:extractNativeLibs="true"
         android:allowBackup="false">
 
         <activity

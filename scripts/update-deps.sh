@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Hebt Abhaengigkeiten auf die neueste stabile Version an: Rust-Pakete (Cargo.lock), ZXing,
 # libmpv und FFmpeg (nur Korrekturen derselben Linie, z. B. 7.1.x). Neue FFmpeg-Linien und
-# Bauwerkzeuge (Android-Plugin, Gradle) werden nur gemeldet. NewPipeExtractor: update-newpipe.yml.
+# Bauwerkzeuge (Android-Plugin, Gradle, NDK, Android-Plattform, GitHub-Bausteine) werden nur
+# gemeldet. NewPipeExtractor: update-newpipe.yml.
 #
 # Ausgabe: Bericht (Markdown). Bricht ab, wenn eine Quelle nicht lesbar ist.
 set -euo pipefail
@@ -40,6 +41,16 @@ tell "Android-Plugin (AGP)" "$(sed -n 's/.*com.android.application") version "\(
   "$(maven https://dl.google.com/android/maven2/com/android/application/com.android.application.gradle.plugin)"
 tell Gradle "$(sed -n 's/.*gradle-\([0-9.]*\)-bin.*/\1/p' gradle/wrapper/gradle-wrapper.properties)" \
   "$(get https://services.gradle.org/versions/current | sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p')"
+
+# Android-SDK: Eintraege mit <preview> und Namen wie "38.0-beta2" sind Vorabversionen
+SDK=$(get https://dl.google.com/android/repository/repository2-3.xml | tr -d '\n' | sed 's/<remotePackage /\n&/g' | grep -v '<preview>')
+sdk() { sed -n "s/^<remotePackage path=\"$1\([^\"]*\)\".*/\1/p" <<< "$SDK" | stable | tail -1; }
+tell NDK "$(sed -n 's/.*ndkVersion = "\([^"]*\)".*/\1/p' app/build.gradle.kts)" "$(sdk 'ndk;')"
+tell "Android-Plattform (compileSdk)" "$(sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' app/build.gradle.kts)" "$(sdk 'platforms;android-' | cut -d. -f1)"
+for a in $(grep -hoE '[A-Za-z0-9-]+/[a-z-]+@v[0-9]+' .github/workflows/*.yml | sort -u); do
+  tell "GitHub-Baustein ${a%@*}" "${a#*@v}" "$(git ls-remote --tags --refs "https://github.com/${a%@*}" \
+    | sed -n 's|.*/v\([0-9]*\)$|\1|p' | sort -n | tail -1)"
+done
 
 RUST=$(cargo update 2>&1 | grep -E '^ +Updating .* -> ' | sed -E 's/^ +Updating /- /; s/ -> / → /' || true)
 [ -z "$RUST" ] || RAISED+="- Rust-Pakete: $(wc -l <<< "$RUST")"$'\n'
