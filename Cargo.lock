@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "ferrodl"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "jni 0.21.1",
  "libc",
