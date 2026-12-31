@@ -38,6 +38,12 @@ final class Player {
         return read(ctx, "settings.json").optBoolean("external_player");
     }
 
+    /** So viel laedt der eingebaute Player hoechstens voraus: {MB, Sekunden}; 0 Sekunden = nur die MB zaehlen */
+    static int[] cacheLimits(Context ctx) {
+        JSONObject s = read(ctx, "settings.json");
+        return new int[] {Math.max(16, Math.min(512, s.optInt("cache_mb", 64))), Math.max(0, s.optInt("cache_secs"))};
+    }
+
     /** Gemerkte Stelle einer Datei in Millisekunden */
     static int saved(Context ctx, String path) {
         JSONObject files = read(ctx, "watch.json").optJSONObject("files");

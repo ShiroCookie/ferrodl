@@ -51,12 +51,31 @@ struct Config {
     speed_limit: u64,
     /// Videos in einer anderen App statt im eingebauten Player (liest Player.java)
     external_player: bool,
+    /// So viel laedt der eingebaute Player hoechstens voraus (liest Player.java); 0 s = ohne Zeitgrenze
+    cache_mb: u32,
+    cache_secs: u32,
     /// Videos: Qualitaet, Container, SponsorBlock je Kategorie
     video: video::VideoSettings,
 }
 
 /// Stufen fuers Tempolimit (Bytes/s), 0 = aus
 const LIMITS: [u64; 10] = [0, 256 << 10, 512 << 10, 1 << 20, 2 << 20, 5 << 20, 10 << 20, 20 << 20, 50 << 20, 100 << 20];
+
+const CACHE_MB: [u32; 5] = [32, 64, 128, 256, 512];
+const CACHE_SECS: [u32; 7] = [0, 30, 60, 120, 300, 600, 1200];
+
+fn cache_secs_label(s: u32) -> String {
+    match s {
+        0 => "ohne Grenze".into(),
+        s if s < 60 => format!("{s} Sekunden"),
+        60 => "1 Minute".into(),
+        s => format!("{} Minuten", s / 60),
+    }
+}
+
+fn labels(l: impl Iterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(l.map(SharedString::from).collect::<Vec<_>>()))
+}
 
 fn limit_label(b: u64) -> String {
     if b == 0 { "aus".into() } else if b < 1 << 20 { format!("{} KB/s", b >> 10) } else { format!("{} MB/s", b >> 20) }
@@ -70,6 +89,8 @@ impl Default for Config {
             accent: "#2e7d32".into(),
             speed_limit: 0,
             external_player: false,
+            cache_mb: 64,
+            cache_secs: 0,
             video: video::VideoSettings::default(),
         }
     }
@@ -319,9 +340,11 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         ffmpeg: p.ffmpeg_bin.clone(),
     };
     video_settings_ui(&ui, &cfg.video);
-    ui.set_limit_labels(ModelRc::new(VecModel::from(
-        LIMITS.iter().map(|b| SharedString::from(limit_label(*b))).collect::<Vec<_>>(),
-    )));
+    ui.set_limit_labels(labels(LIMITS.iter().map(|b| limit_label(*b))));
+    ui.set_cache_mb_labels(labels(CACHE_MB.iter().map(|m| format!("{m} MB"))));
+    ui.set_cache_secs_labels(labels(CACHE_SECS.iter().map(|s| cache_secs_label(*s))));
+    ui.set_set_cache_mb(CACHE_MB.iter().position(|m| *m == cfg.cache_mb).unwrap_or(1) as i32);
+    ui.set_set_cache_secs(CACHE_SECS.iter().position(|s| *s == cfg.cache_secs).unwrap_or(0) as i32);
     ui.set_set_speed_limit(LIMITS.iter().position(|b| *b == cfg.speed_limit).unwrap_or(0) as i32);
     ui.set_multilink_enabled(cfg.multilink);
     ui.set_set_avoid_slow(cfg.avoid_slow);
@@ -517,6 +540,15 @@ pub fn run(p: Platform) -> Result<(), slint::PlatformError> {
         move |on| {
             let mut cfg = load_config(&cfg_path);
             cfg.external_player = on;
+            save_config(&cfg_path, &cfg);
+        }
+    });
+    ui.on_cache_changed({
+        let cfg_path = cfg_path.clone();
+        move |mb, secs| {
+            let mut cfg = load_config(&cfg_path);
+            cfg.cache_mb = CACHE_MB.get(mb as usize).copied().unwrap_or(cfg.cache_mb);
+            cfg.cache_secs = CACHE_SECS.get(secs as usize).copied().unwrap_or(cfg.cache_secs);
             save_config(&cfg_path, &cfg);
         }
     });

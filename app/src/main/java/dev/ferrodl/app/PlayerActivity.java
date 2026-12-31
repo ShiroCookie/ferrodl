@@ -28,6 +28,7 @@ import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.format.DateFormat;
@@ -57,6 +58,11 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Eingebauter Player (libmpv). Eigener Task, damit FerroDL neben dem Mini-Player (Bild-im-Bild)
@@ -97,7 +103,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     private FrameLayout controls;
     private LinearLayout middle, bottom;
-    private TextView titleView, time, total, rest, speedButton, message;
+    private TextView titleView, time, total, rest, speedButton, message, cache, busyText;
+    private int[] cacheLimits = {64, 0};
     private ImageButton play;
     private SeekBar bar;
     private LinearLayout speeds;
@@ -156,6 +163,9 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             fail("Der Player lässt sich nicht starten: " + e);
             return;
         }
+        HandlerThread t = new HandlerThread("mpv");
+        t.start();
+        commands = new Handler(t.getLooper());
         surface.getHolder().addCallback(this);
 
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -210,7 +220,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         titleView.setText(title);
         setFailed(false);
         note(null);
-        busy.setVisibility(View.VISIBLE);
+        showCache(null);
+        setBusy(true);
         bar.setMax(Math.max(1, startAt));
         bar.setSecondaryProgress(0);
         total.setText("");
@@ -260,9 +271,12 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         ui.removeCallbacksAndMessages(null);
         if (mpv != null) {
             report(true);
-            mpv.removeObserver(this);
-            mpv.destroy();
+            tell(m -> {
+                m.removeObserver(this);
+                m.destroy();
+            });
             mpv = null;
+            commands.getLooper().quitSafely();
             unregisterReceiver(receiver);
             audio.abandonAudioFocusRequest(focus);
             session.release();
@@ -316,7 +330,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             {"profile", "fast"}, {"vo", "gpu"}, {"gpu-context", "android"}, {"opengl-es", "yes"},
             {"hwdec", "mediacodec,mediacodec-copy"}, {"hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1"},
             {"ao", "audiotrack,opensles"}, {"force-window", "no"}, {"idle", "yes"}, {"keep-open", "no"},
-            {"demuxer-max-bytes", "64MiB"}, {"demuxer-max-back-bytes", "32MiB"},
+            {"demuxer-max-back-bytes", "32MiB"},
         };
         for (String[] o : options) m.setOptionString(o[0], o[1]);
         String ca = certificates();
@@ -329,6 +343,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         m.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
+        m.observeProperty("demuxer-cache-state", MPVLib.MpvFormat.MPV_FORMAT_STRING);
         m.observeProperty("video-params/aspect", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE);
         m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG);
         return m;
@@ -354,42 +369,75 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         return tmp.renameTo(f) ? f.getPath() : null;
     }
 
+    /** Befehl an mpv. Eigener Thread: mpv antwortet erst, wenn z. B. das Bild aufgebaut ist, so lange stuende die Bedienung. */
+    private void tell(Consumer<MPVLib> what) {
+        MPVLib m = mpv;
+        if (m != null) commands.post(() -> what.accept(m));
+    }
+
+    private void tell(String property, String value) {
+        tell(m -> m.setPropertyString(property, value));
+    }
+
+    private void tell(String property, double value) {
+        tell(m -> m.setPropertyDouble(property, value));
+    }
+
+    private void command(String[] c) {
+        tell(m -> m.command(c));
+    }
+
     private void load() {
         loadPending = false;
-        mpv.setPropertyString("start", String.format(Locale.ROOT, "%.3f", startAt / 1000.0));
-        mpv.setPropertyString("force-media-title", title == null ? "" : title);
-        mpv.setPropertyDouble("speed", speed);
-        mpv.command(new String[] {"loadfile", key});
+        cacheLimits = Player.cacheLimits(this);
+        tell("demuxer-max-bytes", cacheLimits[0] + "MiB");
+        // ohne Grenze: Vorgabe von mpv (1000 Stunden)
+        tell("cache-secs", String.valueOf(cacheLimits[1] > 0 ? cacheLimits[1] : 3600000));
+        tell("start", String.format(Locale.ROOT, "%.3f", startAt / 1000.0));
+        tell("force-media-title", title == null ? "" : title);
+        tell("speed", speed);
+        command(new String[] {"loadfile", key});
         audio.requestAudioFocus(focus);
     }
 
     private boolean surfaceReady, videoOff;
+    private Handler commands;
 
     @Override
     public void surfaceCreated(SurfaceHolder h) {
         if (mpv == null) return;
         surfaceReady = true;
-        mpv.attachSurface(h.getSurface());
-        mpv.setOptionString("force-window", "yes");
-        // nur nach surfaceDestroyed noetig; wartet auf mpv und haelt so lange die Oberflaeche an
-        if (videoOff) mpv.setPropertyString("vo", "gpu");
+        tell(m -> {
+            m.attachSurface(h.getSurface());
+            m.setOptionString("force-window", "yes");
+        });
+        if (videoOff) tell("vo", "gpu");
         videoOff = false;
         if (loadPending) load();
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder h, int format, int width, int height) {
-        if (mpv != null) mpv.setPropertyString("android-surface-size", width + "x" + height);
+        if (mpv != null) tell("android-surface-size", width + "x" + height);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder h) {
         surfaceReady = false;
         if (mpv == null) return;
-        mpv.setPropertyString("vo", "null");
         videoOff = true;
-        mpv.setPropertyString("force-window", "no");
-        mpv.detachSurface();
+        CountDownLatch done = new CountDownLatch(1);
+        tell(m -> {
+            m.setPropertyString("vo", "null");
+            m.setPropertyString("force-window", "no");
+            m.detachSurface();
+            done.countDown();
+        });
+        try { // danach gibt Android die Flaeche frei
+            done.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // Rueckrufe kommen aus einem eigenen Thread
@@ -424,8 +472,46 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override
     public void eventProperty(String name, boolean value) {
         ui.post(() -> {
-            if (name.equals("paused-for-cache")) busy.setVisibility(value ? View.VISIBLE : View.GONE);
+            if (name.equals("paused-for-cache")) setBusy(value);
         });
+    }
+
+    @Override
+    public void eventProperty(String name, String value) {
+        if (!name.equals("demuxer-cache-state")) return;
+        ui.post(() -> {
+            // Dateien vom Geraet: nichts, worauf man wartet
+            if (mpv == null || loadPending || reported || !key.startsWith("http")) return;
+            try {
+                showCache(new JSONObject(value));
+            } catch (JSONException e) {
+                showCache(null); // gerade nichts geladen
+            }
+        });
+    }
+
+    /** Vorsprung, Menge, Fuellstand (die naehere der beiden Grenzen) und Ladetempo */
+    private void showCache(JSONObject s) {
+        if (s == null) {
+            cache.setText("");
+            busyText.setText("");
+            return;
+        }
+        // nicht "cache-duration": weicht manchmal von der Zeitleiste ab
+        double secs = Math.max(0, s.optDouble("cache-end", 0) - Math.max(pos, 0) / 1000.0);
+        double mb = s.optDouble("fw-bytes", 0) / (1 << 20), rate = s.optDouble("raw-input-rate", 0);
+        double full = 100 * Math.max(mb / cacheLimits[0], cacheLimits[1] > 0 ? secs / cacheLimits[1] : 0);
+        String speed = rate >= 1e6 ? String.format(Locale.GERMANY, "%.1f MB/s", rate / 1e6) : Math.round(rate / 1e3) + " KB/s";
+        boolean end = s.optBoolean("eof");
+        // voll: es laedt nur noch nach, was gerade verbraucht wurde; das Tempo sagt dann nichts
+        String state = end ? "bis zum Ende" : full >= 98 ? "voll" : Math.round(full) + " % voll · " + speed;
+        cache.setText("Vorgeladen " + clock((long) (secs * 1000)) + " · " + Math.round(mb) + " MB · " + state);
+        busyText.setText(end ? "" : speed);
+    }
+
+    private void setBusy(boolean on) {
+        busy.setVisibility(on ? View.VISIBLE : View.GONE);
+        busyText.setVisibility(busy.getVisibility());
     }
 
     @Override
@@ -433,10 +519,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         if (id != MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART) return;
         ui.post(() -> {
             if (mpv == null || loadPending) return;
-            busy.setVisibility(View.GONE);
-            Double t = mpv.getPropertyDouble("time-pos");
-            if (t != null) pos = Math.max(0, (long) (t * 1000));
-            updateState();
+            setBusy(false);
+            String of = key;
+            tell(m -> {
+                Double t = m.getPropertyDouble("time-pos");
+                ui.post(() -> {
+                    if (mpv == null || loadPending || reported || !of.equals(key)) return;
+                    if (t != null) pos = Math.max(0, (long) (t * 1000));
+                    updateState();
+                });
+            });
         });
     }
 
@@ -456,7 +548,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     private void fail(String text) {
         report(true);
-        busy.setVisibility(View.GONE);
+        setBusy(false);
         setFailed(true);
         note(text);
         showControls(true);
@@ -481,7 +573,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         if (mpv == null) return;
         paused = on;
         pausedByFocus = false;
-        mpv.setPropertyBoolean("pause", on);
+        tell(m -> m.setPropertyBoolean("pause", on));
         if (!on && !loadPending) audio.requestAudioFocus(focus);
         play.setImageResource(on ? R.drawable.player_play : R.drawable.player_pause);
         play.setContentDescription(on ? "Abspielen" : "Pause");
@@ -505,7 +597,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private void seekTo(long ms) {
         if (mpv == null || pos < 0) return;
         pos = Math.max(0, duration > 0 ? Math.min(ms, duration - 500) : ms);
-        mpv.command(new String[] {"seek", String.format(Locale.ROOT, "%.3f", pos / 1000.0), "absolute"});
+        command(new String[] {"seek", String.format(Locale.ROOT, "%.3f", pos / 1000.0), "absolute"});
         showPosition(pos);
         report(false);
         updateState();
@@ -518,7 +610,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private void setSpeed(float s) {
         speed = s;
         prefs.edit().putFloat("speed", s).apply();
-        mpv.setPropertyDouble("speed", s);
+        tell("speed", s);
         showSpeed();
         updateState();
     }
@@ -526,7 +618,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private void hold(boolean on) {
         if (holding == on || mpv == null) return;
         holding = on;
-        mpv.setPropertyDouble("speed", on ? Math.max(HOLD_SPEED, speed) : speed);
+        tell("speed", on ? Math.max(HOLD_SPEED, speed) : speed);
         note(on ? speedText(Math.max(HOLD_SPEED, speed)) + ", solange du hältst" : null);
     }
 
@@ -841,6 +933,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
         busy = new ProgressBar(this);
         root.addView(busy, new FrameLayout.LayoutParams(dp(96), dp(96), Gravity.CENTER));
+        busyText = text(14);
+        busyText.setShadowLayer(4, 0, 0, Color.BLACK);
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        bp.topMargin = dp(66);
+        root.addView(busyText, bp);
 
         controls = new FrameLayout(this);
         LinearLayout top = row();
@@ -891,6 +988,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         line.addView(bar, new LinearLayout.LayoutParams(0, dp(44), 1));
         line.addView(total);
         bottom.addView(line);
+        cache = text(12);
+        cache.setTextColor(0xCCFFFFFF);
+        cache.setGravity(Gravity.CENTER);
+        bottom.addView(cache, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout tools = row();
         speedButton = chip("", false);
         speedButton.setOnClickListener(v -> {

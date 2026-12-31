@@ -39,7 +39,8 @@ per JSON-RPC gesteuert.
   Doppeltippen links/rechts springt 10 Sekunden, waagerecht wischen spult, senkrecht wischen ändert links
   die Helligkeit und rechts die Lautstärke. Beim Wechsel in eine andere App läuft das Video als
   Mini-Player (Bild-im-Bild) weiter. Restzeit und Uhrzeit des Endes richten sich nach dem Tempo, die
-  Zeitleiste zeigt auch, wie weit schon vorgeladen ist. Wer lieber eine andere App nimmt, schaltet in den Einstellungen
+  Zeitleiste zeigt auch, wie weit schon vorgeladen ist. Darunter stehen beim Streamen Vorsprung, Datenmenge,
+  Füllstand und Ladetempo; wie viel höchstens vorgeladen wird (MB und Laufzeit), steht in den Einstellungen. Wer lieber eine andere App nimmt, schaltet in den Einstellungen
   „Videos in anderer App abspielen“ ein; Streams gehen dann an
   [mpv](https://github.com/mpv-android/mpv-android).
 - **Weiterschauen:** Die Position wird alle 5 Sekunden gesichert (andere Apps melden sie erst beim

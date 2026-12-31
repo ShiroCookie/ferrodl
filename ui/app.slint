@@ -455,6 +455,36 @@ component Segmented inherits HorizontalLayout {
     }
 }
 
+/// Aus einer Liste: eine Stufe weiter oder zurueck
+component ChoiceStepper inherits HorizontalLayout {
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed(int);
+    spacing: 8px;
+    PillButton {
+        compact: true;
+        kind: "tonal";
+        text: "‹";
+        enabled: root.selected > 0;
+        clicked => { root.selected -= 1; root.changed(root.selected); }
+    }
+    Text {
+        text: root.options[root.selected];
+        min-width: 110px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 15px;
+        color: Palette.foreground;
+    }
+    PillButton {
+        compact: true;
+        kind: "tonal";
+        text: "›";
+        enabled: root.selected < root.options.length - 1;
+        clicked => { root.selected += 1; root.changed(root.selected); }
+    }
+}
+
 /// Hinweis oben in der Liste
 component MessageBar inherits Rectangle {
     in property <string> text;
@@ -950,6 +980,11 @@ export component AppWindow inherits Window {
     callback toggle-multilink(bool);
     callback toggle-avoid-slow(bool);
     callback toggle-external-player(bool);
+    in property <[string]> cache-mb-labels: ["64 MB"];
+    in property <[string]> cache-secs-labels: ["ohne Grenze"];
+    in-out property <int> set-cache-mb;
+    in-out property <int> set-cache-secs;
+    callback cache-changed(int, int);
     callback accent-changed(color);
     callback save-settings(int, int, string, int);
 
@@ -1602,6 +1637,36 @@ export component AppWindow inherits Window {
                                 checked <=> root.set-external-player;
                                 toggled(on) => { root.toggle-external-player(on); }
                             }
+                        }
+                    }
+                    if !root.set-external-player : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Beim Streamen vorladen, höchstens";
+                            color: Palette.foreground;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            ChoiceStepper {
+                                options: root.cache-mb-labels;
+                                selected <=> root.set-cache-mb;
+                                changed => { root.cache-changed(root.set-cache-mb, root.set-cache-secs); }
+                            }
+                            Rectangle { }
+                        }
+                        HorizontalLayout {
+                            ChoiceStepper {
+                                options: root.cache-secs-labels;
+                                selected <=> root.set-cache-secs;
+                                changed => { root.cache-changed(root.set-cache-mb, root.set-cache-secs); }
+                            }
+                            Rectangle { }
+                        }
+                        Text {
+                            text: "Es gilt, was zuerst erreicht ist. Mehr hilft bei wackligem Netz, braucht aber Arbeitsspeicher und lädt Daten auch dann, wenn du nicht zu Ende schaust. Gilt ab dem nächsten Video.";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            color: Palette.foreground.with-alpha(0.65);
                         }
                     }
                     Text {
